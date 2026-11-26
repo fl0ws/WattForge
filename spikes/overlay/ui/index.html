@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WattForge overlay test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+    font-family: system-ui, sans-serif; color: #fff; user-select: none; }
+  .panel { box-sizing: border-box; height: 100%; padding: 12px 16px; border-radius: 16px;
+    background: rgba(12, 14, 18, 0.62); display: grid; grid-template-columns: 1fr auto;
+    grid-template-rows: auto 1fr auto; gap: 4px 16px; cursor: grab; touch-action: none; }
+  .panel.dragging { cursor: grabbing; }
+  .mode { grid-column: 1 / 3; font-size: 13px; opacity: .75; }
+  .watts { font-size: 64px; font-weight: 700; line-height: 1; align-self: center;
+    font-variant-numeric: tabular-nums; }
+  .watts small { font-size: 22px; font-weight: 500; opacity: .7; }
+  .btns { display: flex; gap: 10px; align-self: center; }
+  button { width: 64px; height: 64px; border-radius: 14px; border: 0; font-size: 34px;
+    font-weight: 700; color: #fff; background: rgba(255, 255, 255, 0.16); cursor: pointer; }
+  button:active { background: rgba(255, 140, 40, 0.7); }
+  .foot { grid-column: 1 / 3; font-size: 13px; opacity: .75; display: flex; gap: 16px;
+    font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="panel" id="panel">
+  <div class="mode">mode: <b id="mode">?</b> &middot; drag anywhere to move</div>
+  <div class="watts"><span id="watts">---</span> <small>W</small></div>
+  <div class="btns">
+    <button id="minus" aria-label="Decrease watts">&minus;</button>
+    <button id="plus" aria-label="Increase watts">+</button>
+  </div>
+  <div class="foot">
+    <span id="clock">0:00</span>
+    <span id="hotkeys">hotkeys: ?</span>
+    <span>hits: <b id="hits">0</b></span>
+  </div>
+</div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const { getCurrentWindow } = window.__TAURI__.window;
+  const $ = (id) => document.getElementById(id);
+  let state = null;
+
+  listen('state', ({ payload: s }) => {
+    state = s;
+    $('mode').textContent = s.mode;
+    $('watts').textContent = s.watts;
+    $('clock').textContent = `${Math.floor(s.elapsed / 60)}:${String(s.elapsed % 60).padStart(2, '0')}`;
+    $('hotkeys').textContent = s.hotkeys;
+    $('hits').textContent = s.hotkeyHits;
+  });
+  $('minus').addEventListener('click', () => invoke('bump', { delta: -5 }));
+  $('plus').addEventListener('click', () => invoke('bump', { delta: 5 }));
+
+  // Dragging. A managed window lets the window manager move it (startDragging). The
+  // override-redirect window has no window manager, so we move it ourselves: screen coordinates
+  // stay valid while the window moves under the pointer, client coordinates don't.
+  const panel = $('panel');
+  let drag = null, target = null, raf = 0;
+  panel.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button') || !state) return;
+    if (!state.ownDrag) { getCurrentWindow().startDragging(); return; }
+    drag = { x: state.x, y: state.y, sx: e.screenX, sy: e.screenY };
+    panel.setPointerCapture(e.pointerId);
+    panel.classList.add('dragging');
+  });
+  panel.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = window.devicePixelRatio || 1;
+    target = { x: Math.round(drag.x + (e.screenX - drag.sx) * r),
+               y: Math.round(drag.y + (e.screenY - drag.sy) * r) };
+    if (!raf) raf = requestAnimationFrame(flush);   // at most one move per frame
+  });
+  function flush() {
+    raf = 0;
+    if (target) { invoke('drag_move', target); state.x = target.x; state.y = target.y; target = null; }
+  }
+  function endDrag(e) {
+    if (!drag) return;
+    drag = null;
+    panel.releasePointerCapture(e.pointerId);
+    panel.classList.remove('dragging');
+  }
+  panel.addEventListener('pointerup', endDrag);
+  panel.addEventListener('pointercancel', endDrag);
+
+  invoke('ready');
+</script>
+</body>
+</html>

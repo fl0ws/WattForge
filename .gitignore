@@ -1,0 +1,17 @@
+# Rust / Tauri
+target/
+**/gen/schemas/
+# Node (frontend tooling, later)
+node_modules/
+dist/
+# Local data and recordings
+*.fit
+/rides/
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Overlay spike output
+spikes/overlay/out/
