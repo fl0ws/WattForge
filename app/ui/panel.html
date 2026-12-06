@@ -114,6 +114,13 @@
   .rideRow .tx small { display: block; font-size: 12px; font-weight: 500; color: var(--dim); }
   .empty { font-size: 14px; color: var(--faint); padding: 10px 0; }
 
+  .transport { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .transport button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 0 13px; border-radius: 16px;
+    font-size: 15px; font-weight: 800; text-align: center; }
+  .transport svg { width: 38px; height: 38px; }
+  .transport .play { background: linear-gradient(135deg, #ffad33, #ff6a3d); color: #1a0d02; }
+  .transport .stop { background: rgba(255, 79, 99, 0.14); color: #ff8b98; }
+  .transport .stop.armed { background: var(--z5); color: #fff; }
   .sim { margin-top: 16px; padding: 12px 14px; border-radius: 14px; border: 1px dashed rgba(255, 255, 255, 0.16); }
   .sim .label { margin-top: 0; }
   .sim .btns { display: flex; gap: 6px; flex-wrap: wrap; }

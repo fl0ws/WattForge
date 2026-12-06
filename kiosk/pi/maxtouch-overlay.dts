@@ -1,0 +1,37 @@
+// Atmel maXTouch touch panel on the GPIO I2C bus (from the kitchen panel setup; not part of
+// Raspberry Pi OS). install.sh compiles it to /boot/firmware/overlays/maxtouch.dtbo.
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&i2c1>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			maxtouch: maxtouch@4a {
+				compatible = "atmel,maxtouch";
+				reg = <0x4a>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&maxtouch_pins>;
+				interrupt-parent = <&gpio>;
+				interrupts = <4 8>;  /* GPIO4, IRQ_TYPE_LEVEL_LOW */
+			};
+		};
+	};
+
+	fragment@1 {
+		target = <&gpio>;
+		__overlay__ {
+			maxtouch_pins: maxtouch_pins {
+				brcm,pins = <4>;
+				brcm,function = <0>;  /* input */
+				brcm,pull = <2>;  /* pull-up */
+			};
+		};
+	};
+};

@@ -8,6 +8,13 @@ let view = { panel: null, riding: false, out: false };
 let data = null;      // panel_data
 let gear = null;      // gear snapshot
 let ride = null;      // latest ride snapshot
+let stopArmed = false, stopTimer = null;  // Finish waits for a second tap
+
+const TRANSPORT = {
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/></svg>',
+};
 let setupStep = 1;
 let ftpDraft = 200;
 let note = '';        // one-off message (e.g. from the Strava connect flow)
@@ -137,14 +144,16 @@ const VIEWS = {
     const sim = s.pedaling != null;
     return `${header(`<span id="rname" style="color:inherit">${esc(s.name || 'Ride')}</span>`)}
       <p class="sub num" id="rtime"></p>
-      ${btn('pause', '<span id="rpause">Pause<small>Or just stop pedalling: it pauses by itself</small></span>', 'opt primary')}
+      <div class="transport">
+        ${btn('pause', `<span id="rpicon">${TRANSPORT.pause}</span><span id="rpause">Pause</span>`, 'play')}
+        ${btn('finish', `${TRANSPORT.stop}<span id="rstop">Finish ride</span>`, 'stop' + (stopArmed ? ' armed' : ''), 'id="rstopb"')}
+      </div>
       ${btn('size', `<span id="rsize"></span>`, 'opt')}
       <div class="row" style="margin-top:8px"><div class="tx" id="radjl"></div>
         ${btn('adj', '−', 'adj', 'data-arg="-1"')}<span class="val num" id="radj"></span>${btn('adj', '+', 'adj', 'data-arg="1"')}</div>
       <div style="margin-top:8px">
         ${btn('go', '<span>Gear<small id="rgear"></small></span><span class="arrow">→</span>', 'opt', 'data-arg="gear"')}
         ${btn('go', '<span>Settings<small>Pop-ups, auto-pause, base watt, Strava</small></span><span class="arrow">→</span>', 'opt', 'data-arg="settings"')}
-        ${btn('finish', '<span>Finish ride<small>Saves it; then you can send it to Strava</small></span>', 'opt danger')}
       </div>
       ${sim ? `<div class="sim"><div class="label">Simulation (no Bluetooth yet)</div><div class="btns">
         ${btn('pedal', 'Pedalling', 'small-btn', 'id="rpedal"')}${btn('drop', 'Drop trainer', 'small-btn', 'data-kind="trainer"')}${btn('drop', 'Drop HR', 'small-btn', 'data-kind="hr"')}</div></div>` : ''}`;
@@ -240,7 +249,13 @@ function updateRide(s) {
   $('rname').textContent = s.name;
   const state = s.finished ? 'Workout done: finish when you like' : { manual: 'Paused', auto: 'Auto-paused', waiting: 'Start pedalling to begin', lost: 'Paused: trainer lost' }[s.pause] || '';
   $('rtime').textContent = `${mmss(s.t)}${s.total ? ` of ${mmss(s.total)}` : ''}${state ? ` · ${state}` : ''}`;
-  $('rpause').firstChild.textContent = s.pause === 'none' ? 'Pause' : 'Resume';
+  const running = s.pause === 'none';
+  if ($('rpause').textContent !== (running ? 'Pause' : 'Resume')) {
+    $('rpause').textContent = running ? 'Pause' : 'Resume';
+    $('rpicon').innerHTML = running ? TRANSPORT.pause : TRANSPORT.play;
+  }
+  $('rstop').textContent = stopArmed ? 'Tap again to finish' : 'Finish ride';
+  $('rstopb').classList.toggle('armed', stopArmed);
   $('rsize').textContent = view.out ? 'Show the small widget' : 'Show the full widgets';
   $('radjl').innerHTML = s.mode === 'free' ? 'Watts<small>5 W per press</small>' : 'Difficulty<small>2 % of the whole workout per press</small>';
   $('radj').textContent = s.mode === 'free' ? Math.round(s.stepTarget) : `${Math.round(s.diff * 100)}%`;
@@ -265,7 +280,13 @@ const ACT = {
   pause: () => invoke('toggle_pause'),
   size: () => invoke('bike'),
   adj: (a) => invoke('adjust', { presses: +a }),
-  finish: () => invoke('finish'),
+  // Stop needs a second tap within 3 s: a stray tap shouldn't end the ride.
+  finish: () => {
+    if (stopArmed) { stopArmed = false; clearTimeout(stopTimer); return invoke('finish'); }
+    stopArmed = true;
+    if (ride) updateRide(ride); repaint();
+    stopTimer = setTimeout(() => { stopArmed = false; if (view.panel === 'ride' && ride) updateRide(ride); repaint(); }, 3000);
+  },
   pedal: () => invoke('sim_pedal', { on: !(ride && ride.pedaling) }),
   drop: (a, kind) => invoke('sim_drop', { kind }),
   peek: async () => { await invoke('set_settings', { peek: !data.peek }); render(true); },

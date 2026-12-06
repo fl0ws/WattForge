@@ -115,9 +115,57 @@ Rust (`src/`):
 
 **Painting gotcha (Linux):** the widget windows are cleared on every frame and WebKitGTK only redraws
 what changed, so any partial update (one number, a CSS transition, a hover) wipes the rest of the
-widget. Hence: no transitions/hover in the pages, every page nudges its background alpha on each
-update and pointer event (`repaintAll` / `repainter`), and Rust queues a full GTK redraw each tick.
+widget (seen on KDE and on sway). Hence: no transitions/hover in the pages, and every page nudges its
+background alpha (`repaintAll` / `repainter`) on pointer events and on ride updates *that changed
+something on screen* (the pages cache what they last wrote: `txt`/`sty` in overlay.js, `put` in
+common.js; numbers are rounded so tiny changes don't count). Rust queues a full GTK redraw each tick
+only on KDE (`WF_TICK_REDRAW=1/0` forces it; `WF_FULL_REPAINT=0` turns the alpha nudge off, test only).
 The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays disabled.
+
+## Pi test kiosk (`kiosk/pi/`)
+Raspberry Pi 4 (4 GB), Raspberry Pi OS Lite (Trixie) on a USB SSD, host `wattforge` (Wi-Fi + Ethernet,
+SSH key login as `thomas`, no password). greetd logs straight into sway (`sway.conf`), which runs
+Chromium (the "player", plain browser for now, not the WattForge OS launcher) and WattForge on top
+(XWayland override-redirect, drawn above fullscreen too). Install/refresh:
+```
+rsync -rlp --delete --exclude target --exclude app/out --exclude .git ./ thomas@<pi>:WattForge/
+ssh thomas@<pi> 'cd WattForge/app && cargo build --release && ~/WattForge/kiosk/pi/install.sh && sudo systemctl restart greetd'
+```
+Touch: Atmel maXTouch on the GPIO I2C bus, needs `maxtouch-overlay.dts` (custom, not in Pi OS) +
+`maxtouch-ensure` (re-probes a flaky driver). A horizontal strip that ignores touch (2026-12-06: the keyboard's top
+row) was a loose ribbon cable on the touch controller, not software: log the raw events
+(python-evdev on `/dev/input/event2`, the controller reports screen pixels) to tell the two apart. On-screen keyboard: squeekboard, pops up on text-field
+focus (Chromium `--enable-wayland-ime --wayland-text-input-version=3`); layouts dk + us. It only works
+because WattForge's windows never take keyboard focus (NOTIFICATION type, `accept_focus(false)` in
+`overlay::make_unmanaged`): sway focuses any other override-redirect window when it maps or is tapped.
+Touch drag of the widgets is done in Rust (`touch_drag` in main.rs, a GTK drag gesture): WebKitGTK
+turns touch into a click or a scroll and never gives the page pointer events for a finger. Use the
+gesture *offset*: sway reports a touch relative to where the window was when it began, so screen
+coordinates count each move twice (the widget runs away from the finger).
+(`-rlp`, not `-a`: keeping the old timestamps makes cargo skip the rebuild after a revert.)
+Seen once, cause unknown: after many restarts/virtual touches, every touch tap on a WattForge window
+left an X pointer grab behind (XWayland "passive grab type 4", implicit), so the panel ignored taps;
+restarting the session (`sudo systemctl restart greetd`) cleared it. Check: grab the pointer with
+python3-xlib from another client -> AlreadyGrabbed. Dump grabs: `setxkbmap -option grab:debug;
+xdotool key XF86LogGrabInfo` (into /tmp/sway.log). Injected X clicks (xdotool) prove nothing here:
+rootless XWayland routes the pointer by Wayland focus; test with a uinput touchscreen instead.
+Performance (2026-12-06, YouTube fullscreen, frames dropped in a 30 s window): Chromium decodes H.264 in
+hardware (V4L2VideoDecoder) but the rest of the path is CPU-heavy. 24 fps film: 1080p 3 %, 720p 2 %
+dropped, with or without a WattForge ride. 60 fps video: 720p ~50 %, 1080p ~67 % dropped even without
+WattForge. A ride cost ~44 % of one core (wattforge + WebKit + XWayland); repainting only on change
+and no per-tick GTK redraw brought it to ~17 % (`wfbench`-style: 20 s of a free ride, no video).
+Fixed: stacked WattForge copies after session restarts (start.sh), Pi OS's forced renderer
+accessibility (`chromium-kiosk.flags`, -30 % for the page process). Chromium's debug port is on
+127.0.0.1:9222 for measuring (CDP: Media.enable -> kVideoDecoderName, getVideoPlaybackQuality).
+Logs on the Pi: `/tmp/sway.log`, `/tmp/chromium.log`, `/tmp/wattforge.log`. First release build ~17 min.
+Gotchas: Pi OS keeps Wi-Fi *and* Bluetooth soft-blocked until a country is set (`raspi-config nonint
+do_wifi_country DK`). Startup: power-on -> sway ~12 s, WattForge's corner ~1.5 s after launch
+(Chromium ~5 s after the session starts). It used to take 30-50 s: our sway.conf skips sway's stock
+`config.d` (which imports DISPLAY/WAYLAND_DISPLAY into the systemd user session), so the
+xdg-desktop-portal GTK backend couldn't start and every GTK app hung on the portal's 25 s D-Bus timeout.
+start.sh now imports them itself. With a working portal, Chromium asked it for the camera at startup
+("Allow app to Use the Camera?" over the kiosk): start.sh passes `--disable-features=WebRtcPipeWireCamera`. Timing script idea: poll `xwininfo -name "WattForge corner"` for
+IsViewable; `strace -f -tt` finds such waits (a 25 s gap = D-Bus timeout). The old kitchen-panel setup is backed up in `~/kitchen-panel-backup/`.
 
 ## Biggest technical risk: staying on top of fullscreen video
 - KDE Wayland: apps can't force "always on top" via plain Wayland (GTK's keep-above is X11-only).
@@ -145,5 +193,8 @@ The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays
   Corner pop-up verified on KDE; panel views checked in the harness only (not clicked in the app).
 - [x] 2026-12-06 recorder + FIT export + crash recovery; Strava connect + upload (tested up to the
   OAuth redirect; a real upload is not tried yet: needs the owner's Strava API app).
+- [x] 2026-12-06 runs on the Pi 4 kiosk (sway + Chromium); setup panel shows over Chromium.
+  Touch + on-screen keyboard work (tested with a virtual touchscreen). Not yet: over a fullscreen
+  video on the Pi. Startup fixed (corner 1.5 s after launch, ~15 s from power-on).
 - [ ] Server in Docker; Garmin FIT flow; more sync targets.
 - [ ] Workout editor + .zwo/.erg/.mrc import.

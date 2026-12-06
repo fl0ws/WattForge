@@ -36,34 +36,34 @@ function render() {
 
 function renderMini(s) {
   if (s.mode === 'idle' || $('mini').hidden) return;
-  $('mpw').textContent = s.trainerOk ? Math.round(s.power) : '--';
-  $('mhr').textContent = s.hrOk ? Math.round(s.hr) : '--';
+  put($('mpw'), 'textContent', String(s.trainerOk ? Math.round(s.power) : '--'));
+  put($('mhr'), 'textContent', String(s.hrOk ? Math.round(s.hr) : '--'));
   const st = s.steps[s.stepIndex], nb = s.steps[s.stepIndex + 1];
   const col = zc(s.stepTarget / s.ftp);
   const paused = { manual: 'Paused', auto: 'Auto-paused', waiting: 'Start pedalling', lost: 'Trainer lost' }[s.pause];
   if (s.mode === 'free' || !st) {
-    $('mdot').style.background = col;
-    $('mnext').textContent = paused || `Free ride · ${Math.round(s.stepTarget)} W`;
-    $('mcd').textContent = mmss(s.t);
-    $('mbar').style.width = '0';
-    $('mini').classList.remove('alert');
+    put($('mdot').style, 'background', String(col));
+    put($('mnext'), 'textContent', String(paused || `Free ride · ${Math.round(s.stepTarget)} W`));
+    put($('mcd'), 'textContent', String(mmss(s.t)));
+    put($('mbar').style, 'width', String('0'));
+    if (put.changed('mini#alert', false)) $('mini').classList.remove('alert');
     return;
   }
   const left = s.finished ? 0 : st.t0 + st.dur - s.t;
   if (nb) {
-    $('mdot').style.background = zc(nb.from * s.diff);
-    $('mnext').textContent = paused || `Next ${stepWatts(nb, s)}`;
-    $('mcd').textContent = `in ${mmss(left)} · now ${stepWatts(st, s)}`;
+    put($('mdot').style, 'background', String(zc(nb.from * s.diff)));
+    put($('mnext'), 'textContent', String(paused || `Next ${stepWatts(nb, s)}`));
+    put($('mcd'), 'textContent', String(`in ${mmss(left)} · now ${stepWatts(st, s)}`));
   } else {
-    $('mdot').style.background = col;
-    $('mnext').textContent = s.finished ? 'Workout done' : paused || 'Last step';
-    $('mcd').textContent = s.finished ? 'Finish from the menu' : `${mmss(left)} left`;
+    put($('mdot').style, 'background', String(col));
+    put($('mnext'), 'textContent', String(s.finished ? 'Workout done' : paused || 'Last step'));
+    put($('mcd'), 'textContent', String(s.finished ? 'Finish from the menu' : `${mmss(left)} left`));
   }
-  $('mbar').style.width = `${(1 - left / st.dur) * 100}%`;
-  $('mbar').style.background = col;
+  put($('mbar').style, 'width', `${Math.round((1 - left / st.dur) * 200) / 2}%`);
+  put($('mbar').style, 'background', String(col));
   const alert = nb && left <= 5 && s.pause === 'none' && !s.finished;
-  $('mini').classList.toggle('alert', !!alert);
-  if (alert) $('mini').style.setProperty('--alert', zc(nb.from * s.diff));
+  if (put.changed('mini#alert', !!alert)) $('mini').classList.toggle('alert', !!alert);
+  if (alert && put.changed('mini#alertcol', nb.from * s.diff)) $('mini').style.setProperty('--alert', zc(nb.from * s.diff));
 }
 
 listen('view', ({ payload }) => { view = payload; render(); if (ride) renderMini(ride); });
@@ -72,7 +72,7 @@ listen('ride', ({ payload }) => {
   ride = payload;
   if ((payload.mode !== 'idle') !== view.riding) { view.riding = payload.mode !== 'idle'; render(); }
   renderMini(payload);
-  repaint();
+  if (DIRTY) repaint();
 });
 invoke('gear').then((g) => { gear = g; render(); });
 invoke('view');

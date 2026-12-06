@@ -543,6 +543,12 @@ fn view(app: AppHandle) {
     emit_view(&app);
 }
 
+/// Whether the pages must force full repaints (see `overlay::full_repaint`).
+#[tauri::command]
+fn paint_mode() -> bool {
+    overlay::full_repaint()
+}
+
 #[tauri::command]
 fn trace(st: State<AppState>) -> Vec<(f64, f64)> {
     st.engine.lock().unwrap().trace().to_vec()
@@ -560,6 +566,74 @@ fn widget_pos(app: AppHandle, window: WebviewWindow, st: State<AppState>) -> (i3
 fn drag_move(window: WebviewWindow, st: State<AppState>, x: i32, y: i32) {
     overlay::move_to(&window, x, y);
     st.config.lock().unwrap().layout.insert(window.label().to_string(), (x, y));
+}
+
+/// Dragging a widget by touch. WebKitGTK turns touch into its own gestures (a tap becomes a
+/// mouse click, a drag a scroll) and never hands the page pointer events for it, so the page's
+/// drag code (overlay.js, mouse only in practice) can't see a finger. This GTK gesture watches
+/// touches on the window before WebKit does: once a finger moves more than a few pixels it takes
+/// the touch over (WebKit gets a cancel, so no click) and moves the window. Taps stay WebKit's.
+#[cfg(target_os = "linux")]
+fn touch_drag(app: &AppHandle, win: &WebviewWindow) {
+    use gtk::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const SLOP: f64 = 12.0;
+    let Ok(gw) = win.gtk_window() else { return };
+    let gesture = gtk::GestureDrag::new(&gw);
+    gesture.set_touch_only(true);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Where the window was when the finger went down (physical px).
+    let start: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
+    let moving = Rc::new(Cell::new(false));
+    {
+        let (start, moving, w) = (start.clone(), moving.clone(), win.clone());
+        gesture.connect_drag_begin(move |_, _, _| {
+            start.set(w.outer_position().map(|p| (p.x, p.y)).ok());
+            moving.set(false);
+        });
+    }
+    {
+        let (start, moving, w, app) = (start.clone(), moving.clone(), win.clone(), app.clone());
+        gesture.connect_drag_update(move |g, ox, oy| {
+            let Some((wx, wy)) = start.get() else { return };
+            // The finger's movement is the gesture offset: sway keeps reporting a touch relative
+            // to where the window was when it began, however we move it. (The root/screen
+            // coordinates add the window's *current* position on top, so every move would count
+            // twice and the widget would run away from the finger.) XWayland also ends a touch
+            // with a bogus event at root (0, 0), offset ~0: skip it, or the widget jumps back.
+            let ev = g.last_event(g.current_sequence().as_ref());
+            if ev.and_then(|e| e.root_coords()) == Some((0.0, 0.0)) {
+                return;
+            }
+            if !moving.get() {
+                if ox.hypot(oy) < SLOP {
+                    return;
+                }
+                moving.set(true);
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
+            let scale = g.widget().map_or(1, |w| w.scale_factor()) as f64;
+            let size = w.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((0, 0));
+            let (nx, ny) = overlay::clamp_on_screen(&app, wx + (ox * scale).round() as i32, wy + (oy * scale).round() as i32, size.0, size.1);
+            overlay::move_to(&w, nx, ny);
+            let st = app.state::<AppState>();
+            st.config.lock().unwrap().layout.insert(w.label().to_string(), (nx, ny));
+            overlay::redraw_all(&app);
+        });
+    }
+    {
+        let (moving, app) = (moving.clone(), app.clone());
+        gesture.connect_drag_end(move |_, _, _| {
+            if moving.replace(false) {
+                let st = app.state::<AppState>();
+                let c = st.config.lock().unwrap();
+                save_config(&st, &c);
+            }
+        });
+    }
+    // GTK3 widgets don't own their gestures: keep it alive for the window's lifetime (= the app's).
+    std::mem::forget(gesture);
 }
 
 #[tauri::command]
@@ -726,7 +800,7 @@ fn main() {
             panel_data, panel, bike, start, finish, toggle_pause, adjust, set_settings, setup_done, sim_pedal, quit,
             gear, gear_choose, gear_retry, gear_cadence, sim_drop,
             ride, strava_upload, strava_connect, strava_disconnect, open_activity, open_rides_folder,
-            log, snapshot, view, trace, widget_pos, drag_move, drag_end, fit, reset_layout
+            log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
@@ -753,7 +827,11 @@ fn main() {
                     let c = app.state::<AppState>().config.lock().unwrap().layout.get(label).copied();
                     c.unwrap_or_else(|| overlay::default_position(&handle, label))
                 };
-                overlay::create(&handle, label, pos)?;
+                let win = overlay::create(&handle, label, pos)?;
+                #[cfg(target_os = "linux")]
+                if overlay::WIDGETS.contains(&label) {
+                    touch_drag(&handle, &win);
+                }
             }
             overlay::place_fixed(&handle);
             overlay::show(&handle, overlay::CORNER, true);

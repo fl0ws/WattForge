@@ -1,0 +1,11 @@
+# /etc/greetd/config.toml: log thomas straight into the kiosk session.
+[terminal]
+vt = 7
+
+[initial_session]
+command = "/home/thomas/kiosk/session.sh"
+user = "thomas"
+
+[default_session]
+command = "/home/thomas/kiosk/session.sh"
+user = "thomas"

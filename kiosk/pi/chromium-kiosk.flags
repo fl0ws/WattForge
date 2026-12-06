@@ -1,0 +1,5 @@
+# /etc/chromium.d/zz-wattforge-kiosk (sourced last by Raspberry Pi's chromium launcher).
+# Pi OS forces the renderer accessibility tree on for every page (screen readers). On a page like
+# YouTube that costs a lot of CPU on a Pi 4, and the kiosk doesn't use it (the on-screen keyboard
+# runs over Wayland's text-input, not accessibility).
+CHROMIUM_FLAGS=$(echo "$CHROMIUM_FLAGS" | sed 's/--force-renderer-accessibility//g')

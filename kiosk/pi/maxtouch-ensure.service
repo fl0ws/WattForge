@@ -1,0 +1,10 @@
+[Unit]
+Description=Ensure the maXTouch touchscreen probed successfully
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/maxtouch-ensure.sh
+
+[Install]
+WantedBy=multi-user.target

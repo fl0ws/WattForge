@@ -4,6 +4,19 @@ const { listen } = window.__TAURI__.event;
 const LABEL = window.__TAURI__.window.getCurrentWindow().label;
 const $ = (id) => document.getElementById(id);
 const el = $(LABEL);
+
+// Full repaints are only needed on some desktops (KDE, see overlay::full_repaint in Rust).
+let FULL_REPAINT = true;
+invoke('paint_mode').then((v) => { FULL_REPAINT = v; }).catch(() => {});
+// Change the page only when a value really changes: every change costs a repaint and a new state
+// arrives four times a second. txt('id', v), sty('id', 'width', v), att('id', 'x1', v).
+const CACHE = new Map();
+let dirty = true;  // something visible changed since the last full repaint
+const same = (k, v) => { if (CACHE.get(k) === v) return true; CACHE.set(k, v); dirty = true; return false; };
+const txt = (id, v) => { v = String(v); if (!same(id + '#t', v)) $(id).textContent = v; };
+const sty = (id, prop, v) => { v = String(v); if (!same(id + '#s' + prop, v)) $(id).style[prop] = v; };
+const att = (id, name, v) => { v = String(v); if (!same(id + '#a' + name, v)) $(id).setAttribute(name, v); };
+const vis = (id, hidden) => { if (!same(id + '#h', hidden)) $(id).hidden = hidden; };
 el.hidden = false;
 
 // ---------- helpers ----------
@@ -77,66 +90,67 @@ for (const b of document.querySelectorAll('[data-adj]')) {
 // ---------- power ----------
 function renderPower(s) {
   const p = Math.max(0, Math.round(s.power)), goal = s.stepTarget;
-  $('pw').textContent = s.trainerOk ? p : '--';
+  txt('pw', s.trainerOk ? p : '--');
   const off = goal > 0 ? Math.abs(p - goal) / goal : 0;
-  $('pw').style.color = s.pause === 'none' && off > 0.12 ? (p < goal ? 'var(--z2)' : 'var(--z5)') : 'var(--text)';
+  sty('pw', 'color', s.pause === 'none' && off > 0.12 ? (p < goal ? 'var(--z2)' : 'var(--z5)') : 'var(--text)');
   const scale = Math.max(goal * 1.5, 1);
-  $('gfill').style.width = `${Math.min(100, p / scale * 100)}%`;
-  $('gfill').style.background = zc(p / s.ftp);
+  sty('gfill', 'width', `${Math.min(100, p / scale * 100).toFixed(1)}%`);
+  sty('gfill', 'background', zc(p / s.ftp));
   const lo = goal * 0.95 / scale * 100, hi = goal * 1.05 / scale * 100;
-  $('gband').style.left = `${lo}%`; $('gband').style.width = `${hi - lo}%`;
-  $('tgt').textContent = Math.round(goal);
-  $('pct').textContent = s.mode === 'workout' ? `${Math.round(s.diff * 100)}%` : '';
-  $('cad').textContent = s.trainerOk ? Math.round(s.cadence) : '--';
-  $('hr').textContent = s.hrOk ? Math.round(s.hr) : '--';
+  sty('gband', 'left', `${lo.toFixed(1)}%`); sty('gband', 'width', `${(hi - lo).toFixed(1)}%`);
+  txt('tgt', Math.round(goal));
+  txt('pct', s.mode === 'workout' ? `${Math.round(s.diff * 100)}%` : '');
+  txt('cad', s.trainerOk ? Math.round(s.cadence) : '--');
+  txt('hr', s.hrOk ? Math.round(s.hr) : '--');
 }
 
 // ---------- step ----------
 const BADGES = { manual: 'PAUSED', auto: 'AUTO-PAUSED', waiting: 'START PEDALLING', lost: 'TRAINER LOST' };
 function renderStep(s) {
   const badge = s.finished ? 'DONE' : BADGES[s.pause];
-  $('badge').hidden = !badge;
-  $('badge').textContent = badge || '';
-  $('badge').classList.toggle('done', s.finished);
+  vis('badge', !badge);
+  txt('badge', badge || '');
+  if (!same('badge#done', s.finished)) $('badge').classList.toggle('done', s.finished);
   const st = s.steps[s.stepIndex], nb = s.steps[s.stepIndex + 1];
   if (!st) return;
   const level = s.stepTarget / s.ftp;
   const col = zc(level);
-  $('ring').style.stroke = col;
-  $('nowdot').style.background = col;
+  sty('ring', 'stroke', col);
+  sty('nowdot', 'background', col);
 
   if (s.mode === 'free') {
-    $('ring').style.strokeDashoffset = 0;
-    $('cd').textContent = Math.round(s.stepTarget);
-    $('cds').textContent = 'WATTS';
-    $('now').textContent = 'Free ride';
-    $('nowsub').textContent = mmss(s.t);
-    $('next').textContent = '± 5 W per press';
-    $('nextsub').textContent = '';
-    $('nextdot').style.background = 'transparent';
-    $('count').textContent = 'Hold for ± 25 W';
-    el.classList.remove('alert');
+    sty('ring', 'strokeDashoffset', 0);
+    txt('cd', Math.round(s.stepTarget));
+    txt('cds', 'WATTS');
+    txt('now', 'Free ride');
+    txt('nowsub', mmss(s.t));
+    txt('next', '± 5 W per press');
+    txt('nextsub', '');
+    sty('nextdot', 'background', 'transparent');
+    txt('count', 'Hold for ± 25 W');
+    if (!same('el#alert', false)) el.classList.remove('alert');
     return;
   }
   const left = s.finished ? 0 : st.t0 + st.dur - s.t;
-  $('ring').style.strokeDashoffset = (301.6 * (1 - left / st.dur)).toFixed(1);
-  $('cd').textContent = mmss(left);
-  $('cds').textContent = 'LEFT';
-  $('now').textContent = stepWatts(st, s);
-  $('nowsub').textContent = mmss(st.dur);
+  // The ring moves in whole-degree steps: smaller steps are invisible but still cost a repaint.
+  sty('ring', 'strokeDashoffset', (301.6 * Math.round(360 * (1 - left / st.dur)) / 360).toFixed(1));
+  txt('cd', mmss(left));
+  txt('cds', 'LEFT');
+  txt('now', stepWatts(st, s));
+  txt('nowsub', mmss(st.dur));
   if (nb) {
-    $('nextdot').style.background = zc(nb.from * s.diff);
-    $('next').textContent = `Next  ${stepWatts(nb, s)}`;
-    $('nextsub').textContent = mmss(nb.dur);
+    sty('nextdot', 'background', zc(nb.from * s.diff));
+    txt('next', `Next  ${stepWatts(nb, s)}`);
+    txt('nextsub', mmss(nb.dur));
   } else {
-    $('nextdot').style.background = 'transparent';
-    $('next').textContent = s.finished ? 'Workout complete' : 'Last step';
-    $('nextsub').textContent = '';
+    sty('nextdot', 'background', 'transparent');
+    txt('next', s.finished ? 'Workout complete' : 'Last step');
+    txt('nextsub', '');
   }
-  $('count').textContent = `Step ${s.stepIndex + 1} of ${s.steps.length}`;
-  const alert = nb && left <= 5 && s.pause === 'none' && !s.finished;
-  el.classList.toggle('alert', !!alert);
-  if (alert) el.style.setProperty('--alert', `color-mix(in srgb, ${zc(nb.from * s.diff)} 70%, transparent)`);
+  txt('count', `Step ${s.stepIndex + 1} of ${s.steps.length}`);
+  const alert = !!(nb && left <= 5 && s.pause === 'none' && !s.finished);
+  if (!same('el#alert', alert)) el.classList.toggle('alert', alert);
+  if (alert && !same('el#alertcol', nb.from * s.diff)) el.style.setProperty('--alert', `color-mix(in srgb, ${zc(nb.from * s.diff)} 70%, transparent)`);
 }
 
 // ---------- workout timeline ----------
@@ -152,15 +166,16 @@ function renderWorkout(s) {
   const path = (t0, d, f0, f1, ov = 0) =>
     `M${xOf(t0)},${VB_H} L${xOf(t0)},${yOf(lv(f0))} L${xOf(t0 + d) + ov},${yOf(lv(f1))} L${xOf(t0 + d) + ov},${VB_H} Z`;
 
-  $('wkname').textContent = s.name;
-  $('el').textContent = mmss(s.t);
-  $('remwrap').hidden = free;
-  $('rem').textContent = mmss(s.total - s.t);
-  $('kj').textContent = Math.round(s.kj);
+  txt('wkname', s.name);
+  txt('el', mmss(s.t));
+  vis('remwrap', free);
+  txt('rem', mmss(s.total - s.t));
+  txt('kj', Math.round(s.kj));
 
   const key = `${s.id}|${s.steps.length}|${s.diff}|${total}|${free ? s.steps.at(-1)?.dur | 0 : ''}`;
   if (key !== profileKey) {
     profileKey = key;
+    for (const k of [...CACHE.keys()]) if (k.startsWith('wk:')) CACHE.delete(k);  // new SVG nodes
     let shapes = '';
     for (const st of s.steps) {
       if (st.from !== st.to) {  // ramps in 10 s slices so the colour follows the effort
@@ -183,12 +198,19 @@ function renderWorkout(s) {
     const n = total >= 3600 ? 6 : 5;
     $('ticks').innerHTML = Array.from({ length: n + 1 }, (_, k) => `<span>${Math.round(total / 60 * k / n)}′</span>`).join('');
   }
-  const hx = xOf(s.t);
-  $('pastRect').setAttribute('width', hx);
-  $('head').setAttribute('x1', hx); $('head').setAttribute('x2', hx);
+  // The "now" line crawls (well under a pixel a second): move it, and redraw the timeline under
+  // it, only when it has moved a whole viewBox unit (~1 px); the trace only when it grew (every 5 s).
+  const hx = Math.round(xOf(s.t));
+  if (!same('wk:hx', hx)) {
+    $('pastRect').setAttribute('width', hx);
+    $('head').setAttribute('x1', hx); $('head').setAttribute('x2', hx);
+  }
   const st = s.steps[s.stepIndex];
-  $('cur').setAttribute('d', st && !free ? path(st.t0, st.dur, st.from, st.to) : '');
-  $('trace').setAttribute('points', trace.map(([t, p]) => `${xOf(t).toFixed(1)},${yOf(p / s.ftp).toFixed(1)}`).join(' '));
+  const cur = st && !free ? path(st.t0, st.dur, st.from, st.to) : '';
+  if (!same('wk:cur', cur)) $('cur').setAttribute('d', cur);
+  if (!same('wk:trace', `${trace.length}|${total}|${s.ftp}`)) {
+    $('trace').setAttribute('points', trace.map(([t, p]) => `${xOf(t).toFixed(1)},${yOf(p / s.ftp).toFixed(1)}`).join(' '));
+  }
 }
 
 // ---------- state ----------
@@ -205,7 +227,7 @@ async function onState(s) {
     trace.push(s.traceLast);
   }
   RENDER[LABEL](s);
-  repaintAll();
+  if (dirty) repaintAll();
 }
 
 // These windows are cleared on every frame and WebKitGTK only redraws what changed, so a
@@ -213,6 +235,8 @@ async function onState(s) {
 // 1/255 alpha marks the whole widget changed; the difference is invisible.
 let flip = false;
 function repaintAll() {
+  dirty = false;
+  if (!FULL_REPAINT) return;
   flip = !flip;
   el.style.backgroundColor = flip ? 'rgba(12, 15, 21, 0.72)' : 'rgba(12, 15, 21, 0.716)';
 }

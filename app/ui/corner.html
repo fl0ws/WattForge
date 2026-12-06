@@ -22,10 +22,13 @@
 
   .mini { height: 72px; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-radius: 20px;
     background: var(--glass); border: 1px solid var(--line); cursor: pointer; }
-  .mini .mw { font-size: 38px; font-weight: 800; line-height: 1; min-width: 2.6ch; text-align: right; }
+  .mini .mw { font-size: 38px; font-weight: 800; line-height: 1; white-space: nowrap; }
+  /* Fixed widths so 99 -> 100 W (or HR) never changes the widget's size (the window follows it). */
+  .mini .mw span { display: inline-block; width: 4ch; text-align: right; }
   .mini .mw small { font-size: 15px; font-weight: 600; color: var(--dim); margin-left: 3px; }
   .mini .sep { width: 1px; height: 40px; background: var(--line); }
-  .mini .mh { display: flex; align-items: center; gap: 6px; font-size: 24px; font-weight: 700; min-width: 3ch; }
+  .mini .mh { display: flex; align-items: center; gap: 6px; font-size: 24px; font-weight: 700; }
+  .mini .mh span { display: inline-block; width: 3ch; }
   .mini .mh svg { width: 20px; height: 20px; }
   .mini .mn { display: grid; gap: 1px; width: 190px; }
   .mini .mn .a { display: flex; align-items: center; gap: 7px; font-size: 16px; font-weight: 700; white-space: nowrap; }

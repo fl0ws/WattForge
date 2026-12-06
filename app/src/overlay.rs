@@ -105,6 +105,14 @@ pub fn create(app: &AppHandle, label: &str, pos: (i32, i32)) -> tauri::Result<We
 fn make_unmanaged(win: &WebviewWindow) -> tauri::Result<()> {
     use gtk::prelude::*;
     let gw = win.gtk_window()?;
+    // Never take keyboard focus: the player keeps it, so its text fields keep working (and the
+    // on-screen keyboard on the Pi, which follows the focused text field, still pops up).
+    // wlroots compositors (sway) focus every override-redirect window when it maps or is
+    // tapped, unless its type says otherwise; NOTIFICATION is one of the "don't focus" types.
+    // We need no keys ourselves: the shortcuts are global.
+    gw.set_accept_focus(false);
+    gw.set_focus_on_map(false);
+    gw.set_type_hint(gtk::gdk::WindowTypeHint::Notification);
     if !gw.is_realized() {
         gw.realize();
     }
@@ -155,7 +163,35 @@ pub fn fit(app: &AppHandle, win: &WebviewWindow, width: f64, height: f64) {
 /// Redraw every visible window in full. With a transparent window, WebKitGTK only repaints
 /// damaged areas and the X server keeps nothing for the rest, so static parts (backgrounds,
 /// padding, labels) would stay see-through. Called on every tick.
+/// Our windows are cleared every frame and WebKitGTK only redraws what changed, so a partial update
+/// (one number) wipes the rest of a widget. Seen on KDE (KWin + XWayland, NVIDIA) and on the Pi
+/// (sway + XWayland). So every update that changes something repaints the whole page (the pages
+/// nudge their background, common.js `repainter`). `WF_FULL_REPAINT=0` turns that off (to test
+/// whether a desktop needs it).
+pub fn full_repaint() -> bool {
+    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FULL.get_or_init(|| std::env::var("WF_FULL_REPAINT").as_deref() != Ok("0"))
+}
+
+/// On top of that, Rust can queue a GTK redraw of every visible window on each tick (4 Hz), changed
+/// or not. Added for KDE; on the Pi (sway) the pages' own repaints are enough and the tick redraw
+/// cost ~7 % of a core for nothing. Default: on under KDE only; `WF_TICK_REDRAW=1/0` overrides.
+fn tick_redraw() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        full_repaint()
+            && match std::env::var("WF_TICK_REDRAW").as_deref() {
+                Ok("1") => true,
+                Ok("0") => false,
+                _ => std::env::var("XDG_CURRENT_DESKTOP").map_or(false, |d| d.to_uppercase().contains("KDE")),
+            }
+    })
+}
+
 pub fn redraw_all(app: &AppHandle) {
+    if !tick_redraw() {
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         let h = app.clone();
@@ -172,6 +208,12 @@ pub fn redraw_all(app: &AppHandle) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = app;
+}
+
+/// Keep a window of physical size (w, h) whole on the primary monitor.
+pub fn clamp_on_screen(app: &AppHandle, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (mx, my, mw, mh, _) = monitor(app);
+    (x.clamp(mx, (mx + mw - w).max(mx)), y.clamp(my, (my + mh - h).max(my)))
 }
 
 pub fn move_to(win: &WebviewWindow, x: i32, y: i32) {

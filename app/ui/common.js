@@ -30,9 +30,34 @@ function autoFit(el) {
 // These windows are cleared on every frame and WebKitGTK only redraws what changed, so a
 // partial update (one number, a pressed button) would wipe the rest. Nudging `el`'s background
 // by 1/255 alpha marks the whole of it changed; the difference is invisible.
+// Full repaints are only needed on some desktops (KDE, see overlay::full_repaint in Rust).
+let FULL_REPAINT = true;
+invoke('paint_mode').then((v) => { FULL_REPAINT = v; }).catch(() => {});
+
+// Change the page only when a value really changes: every change costs a repaint, and the
+// widgets get a new state four times a second. `put($('x'), 'textContent', v)`,
+// `put($('x').style, 'width', v)`, `attr($('x'), 'width', v)`.
+const PUT = new WeakMap();
+let DIRTY = true;  // something visible changed since the last full repaint
+function put(obj, key, value) {
+  let m = PUT.get(obj);
+  if (!m) PUT.set(obj, (m = new Map()));
+  if (m.has(key) && m.get(key) === value) return;
+  m.set(key, value);
+  obj[key] = value;
+  DIRTY = true;
+}
+// put.changed(key, v): true (and remembers v) when v differs from the last value for key.
+const CHANGED = new Map();
+put.changed = (key, v) => { if (CHANGED.get(key) === v) return false; CHANGED.set(key, v); DIRTY = true; return true; };
+function attr(el, name, value) {
+  value = String(value);
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
 function repainter(el, a, b) {
   let flip = false;
-  const repaint = () => { flip = !flip; el.style.backgroundColor = flip ? a : b; };
+  const repaint = () => { DIRTY = false; if (!FULL_REPAINT) return; flip = !flip; el.style.backgroundColor = flip ? a : b; };
   for (const ev of ['pointerdown', 'pointerup', 'pointerleave', 'wheel', 'scroll']) {
     el.addEventListener(ev, () => requestAnimationFrame(repaint), true);
   }
