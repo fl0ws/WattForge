@@ -1,0 +1,399 @@
+//! The ride: what the trainer should do right now, the ride clock, pausing, totals.
+
+use std::collections::VecDeque;
+
+use serde::Serialize;
+
+use crate::trainer::{Sample, Trainer};
+use crate::workout::{Step, Workout};
+
+/// How long the ERG target eases back in after a start or a pause (seconds).
+const EASE_IN_S: f64 = 5.0;
+/// Below this cadence the rider counts as not pedalling.
+const PEDALING_RPM: f64 = 10.0;
+/// Free-ride taps closer together than this edit the same step instead of adding new ones.
+const MERGE_TAPS_S: f64 = 3.0;
+/// The watt number on screen is the average over this many seconds: raw trainer power jumps
+/// with every pedal stroke and is unreadable. Recording and kJ use the raw values.
+const SMOOTH_S: f64 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Idle,
+    Free,
+    Workout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pause {
+    None,
+    /// Ride chosen, clock starts at the first pedal stroke.
+    Waiting,
+    Manual,
+    /// Stopped pedalling for longer than the grace period.
+    Auto,
+}
+
+pub struct Engine {
+    pub trainer: Box<dyn Trainer>,
+    pub ftp: f64,
+    /// Auto-pause grace period in seconds (0 = off).
+    pub auto_pause_s: f64,
+    mode: Mode,
+    workout: Option<Workout>,
+    steps: Vec<Step>,
+    total: f64,
+    t: f64,
+    pause: Pause,
+    still_for: f64,
+    ease: f64,
+    diff: f64,
+    free_watts: f64,
+    finished: bool,
+    last: Sample,
+    target: f64,
+    kj: f64,
+    trace: Vec<(f64, f64)>,
+    /// Recent (dt, power) samples for the on-screen average.
+    recent: VecDeque<(f64, f64)>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub mode: Mode,
+    pub id: Option<String>,
+    pub name: String,
+    pub t: f64,
+    /// Workout length in seconds; 0 for free ride.
+    pub total: f64,
+    pub pause: Pause,
+    pub finished: bool,
+    /// Whole-workout difficulty (1.0 = 100 %).
+    pub diff: f64,
+    pub ftp: f64,
+    /// Watts the trainer is asked for right now (includes easing in).
+    pub target: f64,
+    /// Watts the current step asks for (what the rider should aim at).
+    pub step_target: f64,
+    /// Power averaged over the last few seconds (what the screen shows).
+    pub power: f64,
+    pub cadence: f64,
+    pub hr: f64,
+    pub kj: f64,
+    pub step_index: i64,
+    /// Workout steps, or the free-ride history, as fractions of FTP.
+    pub steps: Vec<Step>,
+    pub trace_len: usize,
+    pub trace_last: Option<(f64, f64)>,
+    pub trainer: String,
+    pub pedaling: Option<bool>,
+}
+
+impl Engine {
+    pub fn new(trainer: Box<dyn Trainer>, ftp: f64, auto_pause_s: f64) -> Self {
+        Self {
+            trainer,
+            ftp,
+            auto_pause_s,
+            mode: Mode::Idle,
+            workout: None,
+            steps: Vec::new(),
+            total: 0.0,
+            t: 0.0,
+            pause: Pause::None,
+            still_for: 0.0,
+            ease: 0.0,
+            diff: 1.0,
+            free_watts: 0.0,
+            finished: false,
+            last: Sample::default(),
+            target: 0.0,
+            kj: 0.0,
+            trace: Vec::new(),
+            recent: VecDeque::new(),
+        }
+    }
+
+    fn reset(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.t = 0.0;
+        self.pause = Pause::Waiting;
+        self.still_for = 0.0;
+        self.ease = 0.0;
+        self.finished = false;
+        self.kj = 0.0;
+        self.trace.clear();
+        self.steps.clear();
+        self.workout = None;
+        self.total = 0.0;
+        self.diff = 1.0;
+    }
+
+    pub fn start_free(&mut self, watts: f64) {
+        self.reset(Mode::Free);
+        self.free_watts = watts.max(0.0);
+        self.steps.push(Step { t0: 0.0, dur: 0.0, from: self.free_watts / self.ftp, to: self.free_watts / self.ftp });
+    }
+
+    pub fn start_workout(&mut self, w: Workout, diff: f64) {
+        self.reset(Mode::Workout);
+        self.steps = w.steps();
+        self.total = self.steps.iter().map(|s| s.dur).sum();
+        self.workout = Some(w);
+        self.diff = diff;
+    }
+
+    pub fn stop(&mut self) {
+        self.mode = Mode::Idle;
+        self.workout = None;
+        self.pause = Pause::None;
+        self.trainer.set_target(0.0);
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.pause = match self.pause {
+            Pause::None => Pause::Manual,
+            _ => {
+                self.ease = 0.0;
+                Pause::None
+            }
+        };
+    }
+
+    /// +/- presses. Free ride: 5 W per press. Workout: 2 % of the whole workout per press.
+    /// Returns what to remember: ("free", watts) or (workout id, difficulty).
+    pub fn adjust(&mut self, presses: i32) -> Option<(String, f64)> {
+        match self.mode {
+            Mode::Idle => None,
+            Mode::Free => {
+                self.free_watts = (self.free_watts + 5.0 * presses as f64).clamp(0.0, 1500.0);
+                let level = self.free_watts / self.ftp;
+                let t = self.t;
+                let open = self.steps.last_mut().expect("free ride has a step");
+                if t - open.t0 < MERGE_TAPS_S {
+                    open.from = level;
+                    open.to = level;
+                } else {
+                    open.dur = t - open.t0;
+                    self.steps.push(Step { t0: t, dur: 0.0, from: level, to: level });
+                }
+                Some(("free".into(), self.free_watts))
+            }
+            Mode::Workout => {
+                self.diff = ((self.diff + 0.02 * presses as f64) * 100.0).round() / 100.0;
+                self.diff = self.diff.clamp(0.5, 1.5);
+                self.workout.as_ref().map(|w| (w.id.clone(), self.diff))
+            }
+        }
+    }
+
+    fn step_index(&self) -> Option<usize> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let t = self.t.min(self.total.max(self.t) - 1e-6).max(0.0);
+        Some(self.steps.iter().position(|s| t < s.t0 + s.dur).unwrap_or(self.steps.len() - 1))
+    }
+
+    /// What the current step asks for, in watts.
+    fn step_target(&self) -> f64 {
+        match self.mode {
+            Mode::Idle => 0.0,
+            Mode::Free => self.free_watts,
+            Mode::Workout => match self.step_index() {
+                Some(i) => self.steps[i].level_at(self.t) * self.ftp * self.diff,
+                None => 0.0,
+            },
+        }
+    }
+
+    pub fn tick(&mut self, dt: f64) {
+        let s = self.trainer.tick(dt);
+        self.last = s;
+        self.recent.push_back((dt, s.power));
+        let mut span: f64 = self.recent.iter().map(|&(d, _)| d).sum();
+        while self.recent.len() > 1 && span - self.recent[0].0 >= SMOOTH_S {
+            span -= self.recent.pop_front().map_or(0.0, |(d, _)| d);
+        }
+        if self.mode == Mode::Idle {
+            self.target = 0.0;
+            self.trainer.set_target(0.0);
+            return;
+        }
+
+        let pedaling = s.cadence >= PEDALING_RPM;
+        self.still_for = if pedaling { 0.0 } else { self.still_for + dt };
+        match self.pause {
+            Pause::Waiting | Pause::Auto if pedaling => {
+                self.pause = Pause::None;
+                self.ease = 0.0;
+            }
+            Pause::None if self.auto_pause_s > 0.0 && self.still_for >= self.auto_pause_s && !self.finished => {
+                self.pause = Pause::Auto;
+            }
+            _ => {}
+        }
+
+        if self.pause == Pause::None && !self.finished {
+            self.t += dt;
+            self.kj += s.power * dt / 1000.0;
+            self.ease = (self.ease + dt / EASE_IN_S).min(1.0);
+            if self.trace.last().map_or(true, |&(t, _)| self.t - t >= 5.0) {
+                self.trace.push((self.t, s.power));
+            }
+            if self.mode == Mode::Workout && self.t >= self.total {
+                self.t = self.total;
+                self.finished = true;
+            }
+        }
+        if self.mode == Mode::Free {
+            let t = self.t;
+            if let Some(open) = self.steps.last_mut() {
+                open.dur = t - open.t0;
+            }
+        }
+
+        let goal = self.step_target();
+        self.target = if self.finished {
+            goal.min(self.ftp * 0.5)
+        } else if self.pause != Pause::None {
+            goal * 0.4
+        } else {
+            goal * (0.4 + 0.6 * self.ease)
+        };
+        self.trainer.set_target(self.target);
+    }
+
+    fn smoothed_power(&self) -> f64 {
+        let span: f64 = self.recent.iter().map(|&(d, _)| d).sum();
+        if span <= 0.0 {
+            return self.last.power;
+        }
+        self.recent.iter().map(|&(d, p)| d * p).sum::<f64>() / span
+    }
+
+    pub fn trace(&self) -> &[(f64, f64)] {
+        &self.trace
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            mode: self.mode,
+            id: self.workout.as_ref().map(|w| w.id.clone()),
+            name: match (&self.mode, &self.workout) {
+                (Mode::Free, _) => "Free ride".into(),
+                (_, Some(w)) => w.name.clone(),
+                _ => String::new(),
+            },
+            t: self.t,
+            total: self.total,
+            pause: self.pause,
+            finished: self.finished,
+            diff: self.diff,
+            ftp: self.ftp,
+            target: self.target,
+            step_target: self.step_target(),
+            power: self.smoothed_power(),
+            cadence: self.last.cadence,
+            hr: self.last.hr,
+            kj: self.kj,
+            step_index: self.step_index().map_or(-1, |i| i as i64),
+            steps: self.steps.clone(),
+            trace_len: self.trace.len(),
+            trace_last: self.trace.last().copied(),
+            trainer: self.trainer.name().to_string(),
+            pedaling: self.trainer.pedaling(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trainer::SimTrainer;
+    use crate::workout::builtins;
+
+    fn run(e: &mut Engine, secs: f64) {
+        for _ in 0..(secs * 4.0) as usize {
+            e.tick(0.25);
+        }
+    }
+
+    #[test]
+    fn workout_runs_to_the_end_and_finishes() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 10.0);
+        let w = builtins().into_iter().find(|w| w.id == "over-unders").unwrap();
+        e.start_workout(w, 1.0);
+        run(&mut e, 3000.0);
+        let s = e.snapshot();
+        assert!(s.finished);
+        assert_eq!(s.t, s.total);
+        assert!(s.kj > 100.0);
+    }
+
+    #[test]
+    fn auto_pause_after_grace_and_resume_on_pedalling() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 10.0);
+        e.start_free(150.0);
+        run(&mut e, 30.0);
+        assert_eq!(e.snapshot().pause, Pause::None);
+        e.trainer.set_pedaling(false);
+        run(&mut e, 5.0);
+        assert_eq!(e.snapshot().pause, Pause::None, "still inside the grace period");
+        run(&mut e, 10.0);
+        let paused_at = e.snapshot().t;
+        assert_eq!(e.snapshot().pause, Pause::Auto);
+        run(&mut e, 20.0);
+        assert_eq!(e.snapshot().t, paused_at, "clock stops while auto-paused");
+        e.trainer.set_pedaling(true);
+        run(&mut e, 3.0);
+        assert_eq!(e.snapshot().pause, Pause::None);
+        assert!(e.snapshot().target < 150.0, "target eases back in");
+    }
+
+    /// Power that jumps with every pedal stroke, like a real trainer: 150, 250, 180, 220 W...
+    struct Jittery(usize);
+    impl Trainer for Jittery {
+        fn name(&self) -> &str {
+            "jittery"
+        }
+        fn set_target(&mut self, _watts: f64) {}
+        fn tick(&mut self, _dt: f64) -> Sample {
+            self.0 += 1;
+            Sample { power: [150.0, 250.0, 180.0, 220.0][self.0 % 4], cadence: 90.0, hr: 120.0 }
+        }
+    }
+
+    #[test]
+    fn shown_power_is_a_short_average() {
+        let mut e = Engine::new(Box::new(Jittery(0)), 200.0, 0.0);
+        e.start_free(200.0);
+        run(&mut e, 5.0);
+        for _ in 0..40 {
+            e.tick(0.25);
+            let p = e.snapshot().power;
+            assert!((p - 200.0).abs() < 5.0, "shown {p:.0} W, raw swings 150..250 W");
+        }
+    }
+
+    #[test]
+    fn free_ride_taps_merge_and_difficulty_scales() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 0.0);
+        e.start_free(120.0);
+        run(&mut e, 20.0);
+        e.adjust(1);
+        e.adjust(1);
+        assert_eq!(e.snapshot().steps.len(), 2, "quick taps edit one step");
+        assert_eq!(e.snapshot().step_target, 130.0);
+
+        e.start_workout(builtins().remove(0), 1.0);
+        assert_eq!(e.adjust(-2), Some(("threshold-builder".into(), 0.96)));
+    }
+}

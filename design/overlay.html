@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overlay Design</title>
+<!-- Design prototype for the overlay widgets. Simulated ride, no trainer needed.
+     Drag the widgets; Space pauses; the controls bottom-right are prototype-only. -->
+<style>
+  :root {
+    --glass: rgba(12, 15, 21, 0.70);
+    --line: rgba(255, 255, 255, 0.09);
+    --text: #f4f6fa;
+    --dim: rgba(244, 246, 250, 0.64);
+    --faint: rgba(244, 246, 250, 0.36);
+    --z1: #a3acbb;   /* grey   easy        */
+    --z2: #3f9dff;   /* blue   steady      */
+    --z3: #2fd380;   /* green  tempo       */
+    --z4: #ffa628;   /* orange threshold   */
+    --z5: #ff4f63;   /* red    very hard   */
+    --hr: #ff5a7a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05070a; color: var(--text);
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; letter-spacing: -0.02em; }
+
+  /* ---- fake "video" behind the overlay ---- */
+  .scene { position: fixed; inset: 0; transition: background 0.6s; }
+  .scene.dark {
+    background:
+      radial-gradient(60% 50% at 70% 35%, rgba(255, 170, 90, 0.35), transparent 70%),
+      radial-gradient(80% 60% at 20% 80%, rgba(40, 90, 140, 0.55), transparent 70%),
+      linear-gradient(180deg, #0d1624 0%, #1b2b3d 55%, #0b1118 100%);
+  }
+  .scene.bright {
+    background:
+      radial-gradient(40% 40% at 75% 20%, rgba(255, 255, 240, 0.95), transparent 70%),
+      linear-gradient(180deg, #9fd3ff 0%, #dff1ff 45%, #e9dcc0 60%, #8db36c 100%);
+  }
+  .scene::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 38%;
+    background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.25)); }
+
+  /* ---- widget shell ---- */
+  .w { position: absolute; background: var(--glass); border: 1px solid var(--line);
+    border-radius: 20px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.28); cursor: grab;
+    user-select: none; touch-action: none; transition: border-color 0.25s, box-shadow 0.25s; }
+  .w.dragging { cursor: grabbing; box-shadow: 0 16px 50px rgba(0, 0, 0, 0.45); }
+  .cap { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--faint); }
+
+  /* ---- power widget ---- */
+  .power { display: grid; grid-template-columns: auto 1px auto; gap: 0 20px; padding: 16px 20px 16px 22px; }
+  .power .divider { background: var(--line); }
+  .pw-row { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
+  .pw { font-size: 76px; font-weight: 700; line-height: 0.95; min-width: 3ch; text-align: right;
+    transition: color 0.3s; }
+  .pw-unit { font-size: 22px; font-weight: 600; color: var(--dim); }
+  .gauge { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.10);
+    margin: 12px 0 10px; overflow: visible; }
+  .gauge .fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; transition: width 0.25s, background 0.3s; }
+  .gauge .band { position: absolute; top: -3px; bottom: -3px; border-radius: 3px;
+    border: 1.5px solid rgba(255, 255, 255, 0.85); }
+  .target { display: flex; align-items: center; gap: 10px; }
+  .target .t { font-size: 15px; color: var(--dim); white-space: nowrap; }
+  .target .t b { color: var(--text); font-size: 18px; font-weight: 700; }
+  .adj { width: 38px; height: 38px; border-radius: 12px; border: 0; background: rgba(255, 255, 255, 0.10);
+    color: var(--text); font: 600 22px/1 system-ui; cursor: pointer; display: grid; place-items: center; }
+  .adj:hover { background: rgba(255, 255, 255, 0.18); }
+  .adj:active { background: rgba(255, 255, 255, 0.28); transform: scale(0.96); }
+  .pct { font-size: 12px; font-weight: 600; color: var(--faint); min-width: 4ch; }
+  .side { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+  .metric { display: grid; grid-template-columns: 22px auto; align-items: center; column-gap: 10px; }
+  .metric svg { width: 22px; height: 22px; grid-row: span 2; }
+  .metric .v { font-size: 30px; font-weight: 700; line-height: 1; }
+  .metric .u { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; color: var(--faint); }
+
+  /* ---- step widget ---- */
+  .step { display: flex; align-items: center; gap: 18px; padding: 16px 22px 16px 16px; }
+  .ring { position: relative; width: 112px; height: 112px; flex: none; }
+  .ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+  .ring .track { stroke: rgba(255, 255, 255, 0.10); }
+  .ring .prog { transition: stroke 0.3s; stroke-linecap: round; }
+  .ring .cd { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .ring .cd .t { font-size: 30px; font-weight: 700; line-height: 1; }
+  .ring .cd .s { font-size: 10px; font-weight: 600; letter-spacing: 0.12em; color: var(--faint); margin-top: 4px; }
+  .steps { display: flex; flex-direction: column; gap: 10px; min-width: 190px; }
+  .chip { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+  .chip .main { font-size: 24px; font-weight: 700; line-height: 1; }
+  .chip .sub { font-size: 13px; color: var(--dim); margin-left: auto; padding-left: 12px; }
+  .chip.next .main { font-size: 17px; font-weight: 600; color: var(--dim); }
+  .chip.next .dot { width: 10px; height: 10px; opacity: 0.85; }
+  .step .count { font-size: 12px; color: var(--faint); }
+  .step.alert { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0 var(--alert); }
+                     50% { box-shadow: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 6px var(--alert); } }
+  .paused-badge { display: none; font-size: 12px; font-weight: 700; letter-spacing: 0.14em;
+    color: #111; background: #fff; border-radius: 6px; padding: 3px 8px; align-self: flex-start; }
+  .paused .paused-badge { display: inline-block; }
+
+  /* ---- workout timeline widget ---- */
+  .workout { padding: 14px 20px 12px; width: min(900px, calc(100vw - 32px)); }
+  .wk-head { display: flex; align-items: baseline; gap: 18px; margin-bottom: 10px; }
+  .wk-name { font-size: 16px; font-weight: 700; }
+  .wk-stat { font-size: 13px; color: var(--dim); white-space: nowrap; }
+  .wk-stat b { color: var(--text); font-size: 16px; font-weight: 700; }
+  .wk-head .grow { flex: 1; }
+  .profile { display: block; width: 100%; height: 92px; }
+  .ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--faint); margin-top: 4px; }
+
+  /* ---- prototype-only controls ---- */
+  .proto { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 6px; align-items: center;
+    padding: 6px; border-radius: 12px; background: rgba(255, 255, 255, 0.92); color: #222;
+    font: 12px system-ui; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); z-index: 10; }
+  .proto span { padding: 0 6px; color: #666; }
+  .proto button { border: 0; border-radius: 8px; padding: 6px 10px; background: #eceef2; cursor: pointer; font: inherit; }
+  .proto button.on { background: #222; color: #fff; }
+
+  @media (max-width: 700px) {
+    .pw { font-size: 56px; }
+    .ring { width: 90px; height: 90px; }
+  }
+</style>
+</head>
+<body>
+<div class="scene dark" id="scene"></div>
+
+<!-- POWER: what you're doing now -->
+<div class="w power" id="w-power" data-w="power">
+  <div>
+    <div class="cap">Power</div>
+    <div class="pw-row"><span class="pw num" id="pw">0</span><span class="pw-unit">W</span></div>
+    <div class="gauge"><div class="fill" id="gfill"></div><div class="band" id="gband"></div></div>
+    <div class="target">
+      <button class="adj" id="minus" aria-label="Easier">&minus;</button>
+      <span class="t">Target <b class="num" id="tgt">0</b> W</span>
+      <button class="adj" id="plus" aria-label="Harder">+</button>
+      <span class="pct num" id="pct">100%</span>
+    </div>
+  </div>
+  <div class="divider"></div>
+  <div class="side">
+    <div class="metric">
+      <svg viewBox="0 0 24 24" fill="none" stroke="var(--z2)" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5"/><path d="M12 12 L16.5 8"/><circle cx="12" cy="12" r="1.6" fill="var(--z2)"/>
+      </svg>
+      <span class="v num" id="cad">0</span><span class="u">RPM</span>
+    </div>
+    <div class="metric">
+      <svg viewBox="0 0 24 24" fill="var(--hr)" aria-hidden="true">
+        <path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/>
+      </svg>
+      <span class="v num" id="hr">0</span><span class="u">BPM</span>
+    </div>
+  </div>
+</div>
+
+<!-- STEP: the current block and the next one -->
+<div class="w step" id="w-step" data-w="step">
+  <div class="ring">
+    <svg viewBox="0 0 112 112"><circle class="track" cx="56" cy="56" r="48" fill="none" stroke-width="9"/>
+      <circle class="prog" id="ring" cx="56" cy="56" r="48" fill="none" stroke-width="9"
+        stroke-dasharray="301.6" stroke-dashoffset="0"/></svg>
+    <div class="cd"><div class="t num" id="cd">0:00</div><div class="s">LEFT</div></div>
+  </div>
+  <div class="steps">
+    <span class="paused-badge">PAUSED</span>
+    <div class="chip"><span class="dot" id="nowdot"></span><span class="main num" id="now">-</span><span class="sub num" id="nowsub"></span></div>
+    <div class="chip next"><span class="dot" id="nextdot"></span><span class="main num" id="next">-</span><span class="sub num" id="nextsub"></span></div>
+    <div class="count num" id="count"></div>
+  </div>
+</div>
+
+<!-- WORKOUT: the whole session -->
+<div class="w workout" id="w-workout" data-w="workout">
+  <div class="wk-head">
+    <span class="wk-name">Threshold builder</span>
+    <span class="grow"></span>
+    <span class="wk-stat">Elapsed <b class="num" id="el">0:00</b></span>
+    <span class="wk-stat">Remaining <b class="num" id="rem">0:00</b></span>
+    <span class="wk-stat"><b class="num" id="kj">0</b> kJ</span>
+  </div>
+  <svg class="profile" id="profile" preserveAspectRatio="none" aria-label="Workout profile"></svg>
+  <div class="ticks num" id="ticks"></div>
+</div>
+
+<div class="proto" aria-label="Prototype controls">
+  <span>Scene</span><button id="s-dark" class="on">Dark</button><button id="s-bright">Bright</button>
+  <span>Speed</span><button data-speed="1" class="on">1×</button><button data-speed="10">10×</button><button data-speed="60">60×</button>
+  <button id="pause">Pause</button><button id="reset">Reset layout</button>
+</div>
+
+<script>
+// ---------- workout model (fractions of base = FTP) ----------
+const FTP = 200;
+const ZONES = ['--z1', '--z2', '--z3', '--z4', '--z5'];
+const zoneOf = (f) => f < 0.60 ? 0 : f <= 0.75 ? 1 : f <= 0.90 ? 2 : f <= 1.05 ? 3 : 4;
+const zc = (f) => `var(${ZONES[zoneOf(f)]})`;
+
+const def = [
+  { ramp: [0.45, 0.75], d: 300 },
+  { f: 0.82, d: 180 },
+  { repeat: 4, of: [{ f: 0.95, d: 240 }, { f: 0.55, d: 90 }] },
+  { f: 0.68, d: 120 },
+  { repeat: 3, of: [{ f: 1.20, d: 45 }, { f: 0.50, d: 75 }] },
+  { ramp: [0.70, 0.40], d: 240 },
+];
+const blocks = [];
+(function flatten(list) {
+  for (const b of list) {
+    if (b.repeat) for (let i = 0; i < b.repeat; i++) flatten(b.of);
+    else blocks.push({ ...b });
+  }
+})(def);
+let acc = 0;
+for (const b of blocks) { b.t0 = acc; acc += b.d; }
+const TOTAL = acc;
+const fracAt = (b, t) => b.ramp ? b.ramp[0] + (b.ramp[1] - b.ramp[0]) * ((t - b.t0) / b.d) : b.f;
+const blockAt = (t) => blocks.findIndex((b) => t >= b.t0 && t < b.t0 + b.d);
+
+// ---------- simulated ride ----------
+const sim = { t: 0, diff: 1.0, p: 90, cad: 86, hr: 92, kj: 0, paused: false, speed: 1, trace: [] };
+function step(dt) {
+  if (sim.paused || sim.t >= TOTAL) return;
+  sim.t = Math.min(TOTAL, sim.t + dt);
+  const i = blockAt(sim.t), b = blocks[i] ?? blocks[blocks.length - 1];
+  const target = fracAt(b, sim.t) * FTP * sim.diff;
+  sim.p += (target - sim.p) * Math.min(1, dt * 1.6) + (Math.random() - 0.5) * 10 * Math.min(1, dt * 4);
+  sim.cad += ((84 + (target / FTP) * 10) - sim.cad) * Math.min(1, dt * 0.8) + (Math.random() - 0.5) * 1.5;
+  sim.hr += ((88 + 82 * sim.p / FTP) - sim.hr) * Math.min(1, dt * 0.05);
+  sim.kj += sim.p * dt / 1000;
+  const last = sim.trace[sim.trace.length - 1];
+  if (!last || sim.t - last[0] >= 5) sim.trace.push([sim.t, sim.p]);
+}
+function prerun(to) { while (sim.t < to) step(0.5); }
+
+// ---------- formatting ----------
+const mmss = (s) => {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+};
+const W = (f) => Math.round(f * FTP * sim.diff);
+const $ = (id) => document.getElementById(id);
+
+// ---------- profile (SVG) ----------
+const VB_W = 1000, VB_H = 100, TOP = 1.35;  // fraction mapped to the top edge
+const xOf = (t) => (t / TOTAL) * VB_W, yOf = (f) => VB_H - Math.min(f, TOP) / TOP * (VB_H - 4);
+function shapePath(b, overlap = 0) {
+  const x0 = xOf(b.t0), x1 = xOf(b.t0 + b.d) + overlap;  // overlap hides seams between ramp slices
+  const f0 = b.ramp ? b.ramp[0] : b.f, f1 = b.ramp ? b.ramp[1] : b.f;
+  return `M${x0},${VB_H} L${x0},${yOf(f0)} L${x1},${yOf(f1)} L${x1},${VB_H} Z`;
+}
+function buildProfile() {
+  const svg = $('profile');
+  svg.setAttribute('viewBox', `0 0 ${VB_W} ${VB_H}`);
+  let shapes = '';
+  blocks.forEach((b, i) => {
+    if (b.ramp) {  // ramps: thin slices so the colour follows the effort
+      for (let t = b.t0; t < b.t0 + b.d; t += 10) {
+        const f = fracAt(b, t + 5);
+        const s = { f: null, ramp: [fracAt(b, t), fracAt(b, Math.min(t + 10, b.t0 + b.d))], t0: t, d: Math.min(10, b.t0 + b.d - t) };
+        shapes += `<path d="${shapePath(s, 0.8)}" fill="${zc(f)}" data-b="${i}"/>`;
+      }
+    } else shapes += `<path d="${shapePath(b)}" fill="${zc(b.f)}" data-b="${i}"/>`;
+  });
+  svg.innerHTML = `
+    <defs><clipPath id="past"><rect id="pastRect" x="0" y="0" width="0" height="${VB_H}"/></clipPath></defs>
+    <line x1="0" x2="${VB_W}" y1="${yOf(1)}" y2="${yOf(1)}" stroke="rgba(255,255,255,.18)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke"/>
+    <g opacity="0.30">${shapes}</g>
+    <g clip-path="url(#past)">${shapes}</g>
+    <path id="curOutline" fill="none" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <polyline id="trace" fill="none" stroke="rgba(255,255,255,.85)" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    <line id="head" y1="0" y2="${VB_H}" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  const n = 5, ticks = $('ticks');
+  ticks.innerHTML = Array.from({ length: n + 1 }, (_, k) => `<span>${Math.round(TOTAL / 60 * k / n)}′</span>`).join('');
+}
+
+// ---------- render ----------
+let lastIdx = -1;
+function render() {
+  const i = Math.max(0, blockAt(Math.min(sim.t, TOTAL - 0.001)));
+  const b = blocks[i], nb = blocks[i + 1];
+  const target = fracAt(b, sim.t) * FTP * sim.diff;
+  const left = b.t0 + b.d - sim.t;
+
+  // power
+  const p = Math.max(0, Math.round(sim.p));
+  $('pw').textContent = p;
+  const off = Math.abs(p - target) / Math.max(target, 1);
+  $('pw').style.color = off > 0.12 ? (p < target ? 'var(--z2)' : 'var(--z5)') : 'var(--text)';
+  const scale = Math.max(target * 1.5, 1);
+  $('gfill').style.width = `${Math.min(100, p / scale * 100)}%`;
+  $('gfill').style.background = zc(sim.p / FTP / sim.diff);
+  const lo = target * 0.95 / scale * 100, hi = target * 1.05 / scale * 100;
+  $('gband').style.left = `${lo}%`; $('gband').style.width = `${hi - lo}%`;
+  $('tgt').textContent = Math.round(target);
+  $('pct').textContent = `${Math.round(sim.diff * 100)}%`;
+  $('cad').textContent = Math.round(sim.cad);
+  $('hr').textContent = Math.round(sim.hr);
+
+  // step
+  const col = zc(fracAt(b, sim.t));
+  $('ring').style.stroke = col;
+  $('ring').style.strokeDashoffset = (301.6 * (1 - left / b.d)).toFixed(1);
+  $('cd').textContent = mmss(left);
+  $('nowdot').style.background = col;
+  $('now').textContent = b.ramp ? `${W(b.ramp[0])}→${W(b.ramp[1])} W` : `${W(b.f)} W`;
+  $('nowsub').textContent = mmss(b.d);
+  if (nb) {
+    $('nextdot').style.background = zc(nb.ramp ? nb.ramp[0] : nb.f);
+    $('next').textContent = 'Next  ' + (nb.ramp ? `${W(nb.ramp[0])}→${W(nb.ramp[1])} W` : `${W(nb.f)} W`);
+    $('nextsub').textContent = mmss(nb.d);
+  } else { $('next').textContent = 'Last step'; $('nextsub').textContent = ''; $('nextdot').style.background = 'transparent'; }
+  $('count').textContent = `Step ${i + 1} of ${blocks.length}`;
+  const stepEl = $('w-step');
+  const alert = nb && left <= 5 && !sim.paused;
+  stepEl.classList.toggle('alert', alert);
+  if (alert) stepEl.style.setProperty('--alert', `color-mix(in srgb, ${zc(nb.ramp ? nb.ramp[0] : nb.f)} 55%, transparent)`);
+  stepEl.style.borderColor = alert ? 'rgba(255,255,255,.35)' : '';
+  stepEl.classList.toggle('paused', sim.paused);
+
+  // workout
+  $('el').textContent = mmss(sim.t);
+  $('rem').textContent = mmss(TOTAL - sim.t);
+  $('kj').textContent = Math.round(sim.kj);
+  const hx = xOf(sim.t);
+  $('pastRect').setAttribute('width', hx);
+  $('head').setAttribute('x1', hx); $('head').setAttribute('x2', hx);
+  if (i !== lastIdx) { $('curOutline').setAttribute('d', shapePath(b)); lastIdx = i; }
+  $('trace').setAttribute('points', sim.trace.map(([t, pw]) => `${xOf(t).toFixed(1)},${yOf(pw / FTP).toFixed(1)}`).join(' '));
+}
+
+// ---------- loop ----------
+let prev = performance.now();
+function frame(now) {
+  const dt = Math.min(0.25, (now - prev) / 1000); prev = now;
+  const n = sim.speed;  // sub-steps keep the simulation stable at high speed
+  for (let k = 0; k < n; k++) step(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ---------- widgets: drag + remember position ----------
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+function defaults() {
+  const vw = innerWidth, vh = innerHeight;
+  const wk = $('w-workout').offsetWidth, st = $('w-step').offsetWidth;
+  const pw = $('w-power'), roomBeside = 24 + pw.offsetWidth + 24 + st + 24 <= vw;
+  return { power: [24, 24],
+           step: roomBeside ? [vw - st - 24, 24] : [24, 24 + pw.offsetHeight + 16],
+           workout: [Math.max(16, (vw - wk) / 2), Math.max(200, vh - $('w-workout').offsetHeight - 76)] };
+}
+function place(reset) {
+  const d = defaults(), saved = reset ? null : store.get('wf-layout');
+  for (const el of document.querySelectorAll('.w')) {
+    const [x, y] = (saved && saved[el.dataset.w]) || d[el.dataset.w];
+    el.style.left = `${Math.max(0, Math.min(x, innerWidth - 60))}px`;
+    el.style.top = `${Math.max(0, Math.min(y, innerHeight - 60))}px`;
+  }
+  if (reset) store.set('wf-layout', null);
+}
+// Re-place on resize (also covers a page that loads with a zero-size viewport).
+let userMoved = false;
+addEventListener('resize', () => { if (!userMoved) place(false); });
+function markMoved() { userMoved = true; saveLayout(); }
+function _unused() {
+}
+function saveLayout() {
+  const o = {};
+  for (const el of document.querySelectorAll('.w')) o[el.dataset.w] = [el.offsetLeft, el.offsetTop];
+  store.set('wf-layout', o);
+}
+for (const el of document.querySelectorAll('.w')) {
+  let drag = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    drag = { x: e.clientX - el.offsetLeft, y: e.clientY - el.offsetTop };
+    el.setPointerCapture(e.pointerId); el.classList.add('dragging');
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    el.style.left = `${Math.min(Math.max(0, e.clientX - drag.x), innerWidth - 60)}px`;
+    el.style.top = `${Math.min(Math.max(0, e.clientY - drag.y), innerHeight - 60)}px`;
+  });
+  const end = () => { if (drag) { drag = null; el.classList.remove('dragging'); markMoved(); } };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+
+// ---------- controls ----------
+const adjust = (d) => { sim.diff = Math.min(1.5, Math.max(0.5, Math.round((sim.diff + d) * 100) / 100)); };
+$('minus').onclick = () => adjust(-0.02);
+$('plus').onclick = () => adjust(0.02);
+const togglePause = () => { sim.paused = !sim.paused; $('pause').classList.toggle('on', sim.paused); };
+$('pause').onclick = togglePause;
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  if (e.code === 'ArrowUp') adjust(0.02);
+  if (e.code === 'ArrowDown') adjust(-0.02);
+});
+$('reset').onclick = () => { userMoved = false; place(true); };
+for (const [id, cls] of [['s-dark', 'dark'], ['s-bright', 'bright']]) {
+  $(id).onclick = () => {
+    $('scene').className = `scene ${cls}`;
+    document.querySelectorAll('#s-dark,#s-bright').forEach((b) => b.classList.toggle('on', b.id === id));
+  };
+}
+document.querySelectorAll('[data-speed]').forEach((btn) => btn.onclick = () => {
+  sim.speed = +btn.dataset.speed;
+  document.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('on', b === btn));
+});
+
+buildProfile();
+prerun(1362);  // start near the end of a hard block, so a step change happens right away
+render();
+place(false);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

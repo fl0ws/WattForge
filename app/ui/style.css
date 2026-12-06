@@ -1,0 +1,22 @@
+/* Shared design tokens (from design/overlay.html). */
+:root {
+  --glass: rgba(12, 15, 21, 0.72);
+  --line: rgba(255, 255, 255, 0.10);
+  --text: #f4f6fa;
+  --dim: rgba(244, 246, 250, 0.64);
+  --faint: rgba(244, 246, 250, 0.38);
+  --z1: #a3acbb;   /* grey   easy       */
+  --z2: #3f9dff;   /* blue   steady     */
+  --z3: #2fd380;   /* green  tempo      */
+  --z4: #ffa628;   /* orange threshold  */
+  --z5: #ff4f63;   /* red    very hard  */
+  --hr: #ff5a7a;
+  --accent: #ffa628;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; color: var(--text);
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+.num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; letter-spacing: -0.02em; }
+.cap { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+[hidden] { display: none !important; }

@@ -46,6 +46,18 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
 - **Server**: optional and self-hostable, Docker on the owner's Proxmox VM (Ubuntu Server + Docker).
   Other people's heart-rate data is health data (GDPR) -> they run their own or opt in.
 - **Platforms**: Linux and Windows first. The owner's machine is KDE Plasma on **Wayland**.
+- **Power on screen** is a 3 s average refreshed 4x a second (raw power jumps with every pedal
+  stroke); recording and kJ use the raw values.
+- **Small widget** (watts, HR, next step) vs full widgets, toggled from WattForge's corner button.
+  "Pop up at step changes" (setting, default on): the full widgets fly out of the small one for the
+  last 5 s of a step and the first 10 s of the next. Dropped devices reconnect by themselves; a
+  lost trainer pauses the ride, a lost HR strap only blanks HR.
+- **Kiosk ("WattForge OS", secondary project)**: Raspberry Pi 4 + 24" touchscreen, landscape
+  1920x1080, Chromium kiosk (Widevine for Netflix) with its own launcher; WattForge floats on top.
+  The two stay separate: the kiosk does streaming tiles, sound, brightness, headset, power and its
+  own settings (bottom-left corner: Home + quick controls that pop up over the film); WattForge owns
+  the bottom-right corner and never knows what plays. Home keeps the streaming tab open, so
+  "Continue" resumes the film. Mockup: `design/kiosk.html`.
 - **Later** (don't design against it): multiplayer = same workout + same start time (+ same seed),
   each rider's difficulty visible to the others; pausing in multiplayer is an open question.
   Bluetooth bar button. More sync targets (intervals.icu, TrainingPeaks via FIT).
@@ -57,6 +69,34 @@ Tauri 2: Rust core + web UI (system webview: WebKitGTK on Linux, WebView2 on Win
   FIT writer; sync client; global hotkeys; overlay window management.
 - Web UI: overlay panels (transparent always-on-top window(s)), start screen, workout editor, settings.
 - Server (later in v1): small HTTP API + storage in Docker; stores rides and workouts per rider.
+
+## The app (`app/`, Tauri 2, no Node: the UI is plain HTML/JS in `app/ui/`)
+```
+cd app && cargo run                         # start screen; widgets appear when a ride starts
+cargo run -- --start free                   # dev: start right away (free | workout:<id> | random:<min>)
+cargo test                                  # engine + workout tests
+```
+- `src/engine.rs` ride state: target (ERG), clock, pause (manual / auto after grace / "waiting" until
+  the first pedal stroke), 5 s ease-in after start/resume, free-ride history, kJ, 5 s power trace.
+  Ticked at 4 Hz by a thread in `main.rs`, which emits the `ride` snapshot to every window.
+- `src/trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider; home screen has a Pedalling toggle).
+  The Bluetooth FTMS trainer will be a second implementation. No Bluetooth on the owner's desktop.
+- `src/workout.rs` blocks -> steps, built-in workouts, seeded random generator.
+- `src/config.rs` JSON in the OS config dir (Linux `~/.config/net.wattforge.app/config.json`):
+  FTP, auto-pause, free-ride watts, difficulty per workout, widget positions, last ride, hotkeys.
+- `src/overlay.rs` + `ui/overlay.html|js`: three widget windows (power, step, workout), one page that
+  picks its widget by window label. Override-redirect on Linux (`WF_MANAGED=1` = normal windows for
+  debugging); the page drags its window itself and resizes it to fit its content.
+- `ui/home.html|js` start screen: Free ride, Again, Random 30/45/60/90, workouts, FTP + auto-pause;
+  while riding: pause, finish, +/-, sim controls.
+- Design reference: `design/overlay.html` (standalone prototype). `design/widget-harness.html` shows
+  the real widget page in a browser with a fake Tauri API (serve the repo over http to use it).
+
+**Painting gotcha (Linux):** the widget windows are cleared on every frame and WebKitGTK only redraws
+what changed, so any partial update (one number, a CSS transition, a hover) wipes the rest of the
+widget. Hence: no transitions/hover in `overlay.html`, `repaintAll()` in `overlay.js` nudges the
+background alpha on every update and pointer event, and Rust queues a full GTK redraw each tick.
+The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays disabled.
 
 ## Biggest technical risk: staying on top of fullscreen video
 - KDE Wayland: apps can't force "always on top" via plain Wayland (GTK's keep-above is X11-only).
@@ -76,6 +116,8 @@ Tauri 2: Rust core + web UI (system webview: WebKitGTK on Linux, WebView2 on Win
   real player: works. No window manager for that window -> the app drags it itself (confirmed). Open:
   layer-shell variant, Windows.
 - [ ] BLE: FTMS ERG on the Direto XR, HR strap, cadence.
-- [ ] Workout engine + timeline panel + start screen (free ride, random, favourites, last).
+- [x] 2026-11-26 overlay design approved (`design/overlay.html`).
+- [x] Workout engine + widgets + start screen (free ride, random, built-ins, "again") on a simulated
+  trainer; widgets verified over fullscreen mpv on KDE. Not yet: favourites, Windows build.
 - [ ] Recorder + FIT export; server in Docker; Strava upload; Garmin FIT flow.
 - [ ] Workout editor + .zwo/.erg/.mrc import.

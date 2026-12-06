@@ -15,3 +15,6 @@ dist/
 
 # Overlay spike output
 spikes/overlay/out/
+
+# App test output
+app/out/
