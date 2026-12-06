@@ -8,7 +8,7 @@
 for p in $(pgrep -fx "/bin/sh /home/thomas/kiosk/start.sh|sh -c /home/thomas/kiosk/start.sh"); do
   [ "$p" != "$$" ] && [ "$p" != "$PPID" ] && kill "$p" 2>/dev/null
 done
-pkill -x wattforge; pkill -x squeekboard
+pkill -x wattforge; pkill -x squeekboard; pkill -f "^python3 /home/thomas/kiosk/power.py"
 
 # Tell D-Bus/systemd which display this session has (sway's stock config does this, ours doesn't).
 # Without it xdg-desktop-portal's GTK backend can't start, and every GTK app (WattForge,
@@ -23,6 +23,9 @@ systemctl --user stop xdg-desktop-portal xdg-desktop-portal-gtk 2>/dev/null
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true 2>/dev/null
 gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'dk'), ('xkb', 'us')]" 2>/dev/null
 squeekboard > /tmp/squeekboard.log 2>&1 &
+
+# Kiosk power button, bottom-left (until the WattForge OS launcher exists).
+python3 /home/thomas/kiosk/power.py > /tmp/power.log 2>&1 &
 
 # WebRtcPipeWireCamera off: otherwise Chromium asks the portal for the camera at startup and an
 # "Allow app to Use the Camera?" dialog pops up over the kiosk.

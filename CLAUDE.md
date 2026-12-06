@@ -126,7 +126,9 @@ The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays
 Raspberry Pi 4 (4 GB), Raspberry Pi OS Lite (Trixie) on a USB SSD, host `wattforge` (Wi-Fi + Ethernet,
 SSH key login as `thomas`, no password). greetd logs straight into sway (`sway.conf`), which runs
 Chromium (the "player", plain browser for now, not the WattForge OS launcher) and WattForge on top
-(XWayland override-redirect, drawn above fullscreen too). Install/refresh:
+(XWayland override-redirect, drawn above fullscreen too). Bottom-left: the kiosk's power button (`power.py`, Python GTK +
+layer-shell on the overlay layer, no keyboard focus; tap -> "Shut down?" -> `systemctl poweroff`, which
+logind allows the seat session without a password), a stand-in until the WattForge OS launcher exists. Install/refresh:
 ```
 rsync -rlp --delete --exclude target --exclude app/out --exclude .git ./ thomas@<pi>:WattForge/
 ssh thomas@<pi> 'cd WattForge/app && cargo build --release && ~/WattForge/kiosk/pi/install.sh && sudo systemctl restart greetd'

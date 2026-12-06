@@ -3,8 +3,10 @@
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
 mkdir -p ~/kiosk
-cp "$HERE/sway.conf" "$HERE/session.sh" "$HERE/start.sh" ~/kiosk/
+cp "$HERE/sway.conf" "$HERE/session.sh" "$HERE/start.sh" "$HERE/power.py" ~/kiosk/
 chmod +x ~/kiosk/session.sh ~/kiosk/start.sh
+# Power button (power.py): GTK + layer-shell from Python.
+dpkg -s gir1.2-gtklayershell-0.1 python3-gi-cairo >/dev/null 2>&1 || sudo apt-get install -y -q python3-gi python3-gi-cairo gir1.2-gtklayershell-0.1
 sudo cp "$HERE/greetd.toml" /etc/greetd/config.toml
 # Touch: the Atmel maXTouch panel is on the GPIO I2C bus (not USB), so it needs the overlay,
 # and its driver sometimes fails at boot, so a oneshot service re-probes it.
