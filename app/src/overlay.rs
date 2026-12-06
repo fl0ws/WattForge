@@ -1,43 +1,83 @@
-//! The floating widget windows.
+//! The floating windows: three ride widgets (power, step, workout), the corner (WattForge's
+//! button, ride menu button and the small widget) and the panel that opens above the corner
+//! (start, ride menu, settings, gear, ride summary).
 //!
 //! Linux (KDE Wayland): an ordinary "keep above" window is pushed under an active fullscreen
-//! video, so each widget is an XWayland override-redirect window that no window manager stacks
-//! or moves (see spikes/overlay/README.md). The app moves it itself (`drag_move`).
-//! Windows: a normal topmost window.
+//! video, so each one is an XWayland override-redirect window that no window manager stacks
+//! or moves (see spikes/overlay/README.md). The app moves them itself.
+//! Windows: normal topmost windows.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const WIDGETS: [&str; 3] = ["power", "step", "workout"];
+pub const CORNER: &str = "corner";
+pub const PANEL: &str = "panel";
+pub const ALL: [&str; 5] = ["power", "step", "workout", CORNER, PANEL];
 
-/// Size estimates for the default layout (logical px); each widget resizes to fit its content.
+/// Distance from the screen edges (logical px).
+const MARGIN: f64 = 24.0;
+/// Between the corner and the panel above it.
+const GAP: f64 = 12.0;
+/// Width kept free for the corner's two buttons when placing the workout widget.
+const CORNER_BUTTONS: f64 = 2.0 * 72.0 + 10.0;
+/// Full <-> small widget animation.
+const FLY_FRAMES: u32 = 14;
+const FLY_FRAME: Duration = Duration::from_millis(16);
+
+/// Latest content size per window (logical px), from `fit`.
+static SIZES: Mutex<Option<HashMap<String, (f64, f64)>>> = Mutex::new(None);
+static FLY: AtomicU64 = AtomicU64::new(0);
+
+fn size_of(label: &str) -> (f64, f64) {
+    SIZES.lock().unwrap().as_ref().and_then(|m| m.get(label).copied()).unwrap_or_else(|| estimate(label))
+}
+
+/// Size estimates until the page reports its real size (logical px).
 fn estimate(label: &str) -> (f64, f64) {
     match label {
         "power" => (430.0, 200.0),
         "step" => (400.0, 150.0),
+        CORNER => (72.0, 72.0),
+        PANEL => (460.0, 400.0),
         _ => (900.0, 180.0),
     }
 }
 
-/// Default positions in physical pixels: power top-left, step top-right, workout bottom-centre
-/// of the primary monitor.
-pub fn default_position(app: &AppHandle, label: &str) -> (i32, i32) {
-    let (mx, my, mw, mh, s) = match app.primary_monitor().ok().flatten() {
+/// Primary monitor: position, size (physical px) and scale.
+fn monitor(app: &AppHandle) -> (i32, i32, i32, i32, f64) {
+    match app.primary_monitor().ok().flatten() {
         Some(m) => (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32, m.scale_factor()),
         None => (0, 0, 1920, 1080, 1.0),
-    };
+    }
+}
+
+/// Default widget positions (physical px): power top-left, step top-right, workout at the
+/// bottom, just left of the corner.
+pub fn default_position(app: &AppHandle, label: &str) -> (i32, i32) {
+    let (mx, my, mw, mh, s) = monitor(app);
     let px = |v: f64| (v * s).round() as i32;
     let (w, h) = estimate(label);
     match label {
-        "power" => (mx + px(24.0), my + px(24.0)),
-        "step" => (mx + mw - px(w + 24.0), my + px(24.0)),
-        _ => (mx + (mw - px(w)) / 2, my + mh - px(h + 56.0)),
+        "power" => (mx + px(MARGIN), my + px(MARGIN)),
+        "step" => (mx + mw - px(w + MARGIN), my + px(MARGIN)),
+        _ => (mx + mw - px(MARGIN + CORNER_BUTTONS + 16.0 + w), my + mh - px(h + MARGIN)),
     }
 }
 
 pub fn create(app: &AppHandle, label: &str, pos: (i32, i32)) -> tauri::Result<WebviewWindow> {
-    let scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
+    let scale = monitor(app).4;
     let (w, h) = estimate(label);
-    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App("overlay.html".into()))
+    let page = match label {
+        CORNER => "corner.html",
+        PANEL => "panel.html",
+        _ => "overlay.html",
+    };
+    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .title(format!("WattForge {label}"))
         .inner_size(w, h)
         .position(pos.0 as f64 / scale, pos.1 as f64 / scale)
@@ -52,7 +92,7 @@ pub fn create(app: &AppHandle, label: &str, pos: (i32, i32)) -> tauri::Result<We
         .focused(false)
         .visible(false)
         .build()?;
-    // WF_MANAGED=1 (debugging): keep widgets as ordinary window-manager windows.
+    // WF_MANAGED=1 (debugging): keep them as ordinary window-manager windows.
     #[cfg(target_os = "linux")]
     if std::env::var_os("WF_MANAGED").is_none() {
         make_unmanaged(&win)?;
@@ -74,26 +114,58 @@ fn make_unmanaged(win: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn show_all(app: &AppHandle, visible: bool) {
-    for label in WIDGETS {
-        if let Some(w) = app.get_webview_window(label) {
-            let _ = if visible { w.show() } else { w.hide() };
-        }
+pub fn show(app: &AppHandle, label: &str, visible: bool) {
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = if visible { w.show() } else { w.hide() };
     }
 }
 
-/// Redraw every widget window in full. With a transparent window, WebKitGTK only repaints
+/// The corner sits in the bottom-right corner; the panel right above it, right-aligned.
+fn corner_rect(app: &AppHandle) -> (i32, i32, i32, i32) {
+    let (mx, my, mw, mh, s) = monitor(app);
+    let (w, h) = size_of(CORNER);
+    let (w, h) = ((w * s).round() as i32, (h * s).round() as i32);
+    let m = (MARGIN * s).round() as i32;
+    (mx + mw - m - w, my + mh - m - h, w, h)
+}
+
+pub fn place_fixed(app: &AppHandle) {
+    let s = monitor(app).4;
+    let (cx, cy, cw, _) = corner_rect(app);
+    if let Some(w) = app.get_webview_window(CORNER) {
+        let _ = w.set_position(PhysicalPosition::new(cx, cy));
+    }
+    let (pw, ph) = size_of(PANEL);
+    let (pw, ph) = ((pw * s).round() as i32, (ph * s).round() as i32);
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.set_position(PhysicalPosition::new(cx + cw - pw, cy - (GAP * s).round() as i32 - ph));
+    }
+}
+
+/// A page reports its content size (logical px).
+pub fn fit(app: &AppHandle, win: &WebviewWindow, width: f64, height: f64) {
+    let (w, h) = (width.ceil(), height.ceil());
+    SIZES.lock().unwrap().get_or_insert_with(HashMap::new).insert(win.label().to_string(), (w, h));
+    let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    if matches!(win.label(), CORNER | PANEL) {
+        place_fixed(app);
+    }
+}
+
+/// Redraw every visible window in full. With a transparent window, WebKitGTK only repaints
 /// damaged areas and the X server keeps nothing for the rest, so static parts (backgrounds,
-/// padding, labels) would stay see-through. Called after each state update.
+/// padding, labels) would stay see-through. Called on every tick.
 pub fn redraw_all(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     {
         let h = app.clone();
         let _ = app.run_on_main_thread(move || {
             use gtk::prelude::*;
-            for label in WIDGETS {
+            for label in ALL {
                 if let Some(Ok(gw)) = h.get_webview_window(label).map(|w| w.gtk_window()) {
-                    gw.queue_draw();
+                    if gw.is_visible() {
+                        gw.queue_draw();
+                    }
                 }
             }
         });
@@ -104,4 +176,78 @@ pub fn redraw_all(app: &AppHandle) {
 
 pub fn move_to(win: &WebviewWindow, x: i32, y: i32) {
     let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+fn set_opacity(app: &AppHandle, label: &'static str, v: f64) {
+    #[cfg(target_os = "linux")]
+    {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::*;
+            if let Some(Ok(gw)) = h.get_webview_window(label).map(|w| w.gtk_window()) {
+                gw.set_opacity(v);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, label, v);
+}
+
+/// Show or hide the three ride widgets. Animated: they fly out of the corner to their places
+/// (and back in), fading as they go. `places` = where each widget lives (physical px).
+pub fn set_widgets(app: &AppHandle, show: bool, animate: bool, places: HashMap<String, (i32, i32)>) {
+    let token = FLY.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (cx, cy, cw, ch) = corner_rect(&app);
+        let (ox, oy) = (cx + cw / 2, cy + ch / 2);
+        let s = monitor(&app).4;
+        let wins: Vec<(&'static str, WebviewWindow, (i32, i32), (i32, i32))> = WIDGETS
+            .iter()
+            .filter_map(|&l| {
+                let w = app.get_webview_window(l)?;
+                let (sw, sh) = size_of(l);
+                let start = (ox - (sw * s / 2.0) as i32, oy - (sh * s / 2.0) as i32);
+                Some((l, w, places.get(l).copied().unwrap_or_else(|| default_position(&app, l)), start))
+            })
+            .collect();
+        if !animate {
+            for (l, w, place, _) in &wins {
+                move_to(w, place.0, place.1);
+                set_opacity(&app, l, 1.0);
+                let _ = if show { w.show() } else { w.hide() };
+            }
+            return;
+        }
+        let lerp = |a: (i32, i32), b: (i32, i32), k: f64| {
+            ((a.0 as f64 + (b.0 - a.0) as f64 * k).round() as i32, (a.1 as f64 + (b.1 - a.1) as f64 * k).round() as i32)
+        };
+        if show {
+            for (l, w, _, start) in &wins {
+                set_opacity(&app, l, 0.0);
+                move_to(w, start.0, start.1);
+                let _ = w.show();
+            }
+        }
+        for f in 1..=FLY_FRAMES {
+            if FLY.load(Ordering::SeqCst) != token {
+                return; // a newer switch took over
+            }
+            let k = f as f64 / FLY_FRAMES as f64;
+            let ease = 1.0 - (1.0 - k).powi(3);
+            for (l, w, place, start) in &wins {
+                let p = if show { lerp(*start, *place, ease) } else { lerp(*place, *start, ease) };
+                move_to(w, p.0, p.1);
+                set_opacity(&app, l, if show { ease } else { 1.0 - ease });
+            }
+            std::thread::sleep(FLY_FRAME);
+        }
+        if !show && FLY.load(Ordering::SeqCst) == token {
+            for (l, w, place, _) in &wins {
+                let _ = w.hide();
+                move_to(w, place.0, place.1);
+                set_opacity(&app, l, 1.0);
+            }
+        }
+    });
 }

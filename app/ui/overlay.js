@@ -77,7 +77,7 @@ for (const b of document.querySelectorAll('[data-adj]')) {
 // ---------- power ----------
 function renderPower(s) {
   const p = Math.max(0, Math.round(s.power)), goal = s.stepTarget;
-  $('pw').textContent = p;
+  $('pw').textContent = s.trainerOk ? p : '--';
   const off = goal > 0 ? Math.abs(p - goal) / goal : 0;
   $('pw').style.color = s.pause === 'none' && off > 0.12 ? (p < goal ? 'var(--z2)' : 'var(--z5)') : 'var(--text)';
   const scale = Math.max(goal * 1.5, 1);
@@ -87,12 +87,12 @@ function renderPower(s) {
   $('gband').style.left = `${lo}%`; $('gband').style.width = `${hi - lo}%`;
   $('tgt').textContent = Math.round(goal);
   $('pct').textContent = s.mode === 'workout' ? `${Math.round(s.diff * 100)}%` : '';
-  $('cad').textContent = Math.round(s.cadence);
-  $('hr').textContent = Math.round(s.hr);
+  $('cad').textContent = s.trainerOk ? Math.round(s.cadence) : '--';
+  $('hr').textContent = s.hrOk ? Math.round(s.hr) : '--';
 }
 
 // ---------- step ----------
-const BADGES = { manual: 'PAUSED', auto: 'AUTO-PAUSED', waiting: 'START PEDALLING' };
+const BADGES = { manual: 'PAUSED', auto: 'AUTO-PAUSED', waiting: 'START PEDALLING', lost: 'TRAINER LOST' };
 function renderStep(s) {
   const badge = s.finished ? 'DONE' : BADGES[s.pause];
   $('badge').hidden = !badge;

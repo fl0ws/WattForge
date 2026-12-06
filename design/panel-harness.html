@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Panel Harness</title>
+<!-- Dev harness: renders app/ui/panel.html (or corner.html with ?page=corner) in a normal
+     browser with a fake Tauri API. Serve the repo over http (python3 -m http.server). -->
+<script>
+  const page = new URLSearchParams(location.search).get('page') || 'panel';
+  const handlers = {};
+  const emit = (name, payload) => (handlers[name] || []).forEach((h) => h({ payload }));
+  const steps = [{ t0: 0, dur: 360, from: 0.45, to: 0.72 }, { t0: 360, dur: 240, from: 0.94, to: 0.94 }, { t0: 600, dur: 90, from: 0.585, to: 0.585 }];
+  const now = Math.floor(Date.now() / 1000);
+  const fake = {
+    view: { panel: page === 'panel' ? 'start' : null, full: true, out: false, riding: false, summary: 'r1' },
+    gear: {
+      searching: true,
+      trainer: { found: [{ id: 'sim-trainer', name: 'Simulated trainer', bars: 3 }], chosen: { id: 'sim-trainer', name: 'Simulated trainer' }, link: 'ok', fromTrainer: false },
+      hr: { found: [{ id: 'sim-hr', name: 'Simulated HR strap', bars: 3 }, { id: 'sim-hr-2', name: "Someone else's strap", bars: 1 }], chosen: { id: 'sim-hr', name: 'Simulated HR strap' }, link: 'ok', fromTrainer: false },
+      cad: { found: [], chosen: null, link: 'ok', fromTrainer: true },
+    },
+    data: {
+      ftp: 200, autoPause: 10, freeWatts: 120, last: 'workout:over-unders', setupDone: true, full: true, peek: true,
+      hotkeys: { harder: 'ctrl+shift+ArrowUp', easier: 'ctrl+shift+ArrowDown', pause: 'ctrl+shift+Space', size: 'ctrl+shift+KeyW' },
+      strava: { connected: true, athlete: 'Sam R.', autoUpload: true },
+      workouts: [
+        { id: 'over-unders', name: 'Over-unders 5×4', total: 2610, difficulty: 1.02, steps },
+        { id: 'threshold-builder', name: 'Threshold builder', total: 2640, difficulty: 1, steps },
+        { id: 'rolling-hills', name: 'Rolling hills', total: 2460, difficulty: 0.96, steps },
+      ],
+      rides: [
+        { id: 'r1', name: 'Over-unders 5×4', start: now - 600, elapsedS: 2700, movingS: 2610, avgPower: 182, maxPower: 241, avgHr: 141, maxHr: 168, avgCadence: 89, kj: 475, recovered: false, strava: { status: 'done', activityId: 123, error: null } },
+        { id: 'r2', name: 'Free ride', start: now - 86400 * 2, elapsedS: 1900, movingS: 1800, avgPower: 150, maxPower: 190, avgHr: null, maxHr: null, avgCadence: 85, kj: 270, recovered: true, strava: { status: 'error', activityId: null, error: "can't reach Strava (offline)" } },
+        { id: 'r3', name: 'Random 45 min', start: now - 86400 * 4, elapsedS: 2700, movingS: 2700, avgPower: 170, maxPower: 260, avgHr: 138, maxHr: 170, avgCadence: 90, kj: 459, recovered: false, strava: { status: '', activityId: null, error: null } },
+      ],
+    },
+  };
+  const fakeRide = (t) => ({ mode: fake.view.riding ? 'workout' : 'idle', id: 'over-unders', name: 'Over-unders 5×4', t, total: 690, pause: 'none', finished: false, diff: 1.02, ftp: 200,
+    target: 190, stepTarget: 192, power: 188, cadence: 88, hr: 142, kj: 92, stepIndex: t < 360 ? 0 : t < 600 ? 1 : 2,
+    steps, traceLen: 0, traceLast: null, trainer: 'sim', pedaling: true, trainerOk: fake.gear.trainer.link === 'ok', hrOk: fake.gear.hr.link === 'ok' });
+  let t = 350;
+  window.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args) => {
+        console.log('invoke', cmd, args);
+        if (cmd === 'panel_data') return JSON.parse(JSON.stringify(fake.data));
+        if (cmd === 'gear') return fake.gear;
+        if (cmd === 'view') return setTimeout(() => emit('view', { ...fake.view }));
+        if (cmd === 'panel') { fake.view.panel = args.view; return setTimeout(() => emit('view', { ...fake.view })); }
+        if (cmd === 'snapshot') return fakeRide(t);
+        return null;
+      },
+    },
+    event: { listen: async (name, cb) => (handlers[name] ||= []).push(cb) },
+  };
+  setInterval(() => { t += 1; emit('ride', fakeRide(t)); }, 250);
+  window.addEventListener('error', (e) => { document.title = 'ERR ' + e.message; console.error(e.message); });
+  // Harness controls
+  function show(v, extra = {}) { Object.assign(fake.view, { panel: v }, extra); emit('view', { ...fake.view }); }
+  function setGear(fn) { fn(fake.gear); emit('gear', JSON.parse(JSON.stringify(fake.gear))); }
+</script>
+<link rel="stylesheet" href="../app/ui/style.css">
+<style>
+  body { background: #2a3440; min-height: 100vh; }
+  .harness { position: fixed; right: 10px; top: 10px; z-index: 9; display: flex; flex-wrap: wrap; gap: 4px; max-width: 330px; font: 12px system-ui; }
+  .harness button { padding: 4px 8px; border-radius: 6px; border: 0; background: #fff; color: #222; cursor: pointer; }
+  #root { left: 20px !important; top: 20px !important; }
+</style>
+</head>
+<body>
+<div class="harness">
+  <button onclick="show('setup')">setup</button><button onclick="show('start')">start</button><button onclick="show('workouts')">workouts</button>
+  <button onclick="show('ride',{riding:true})">ride</button><button onclick="show('settings')">settings</button><button onclick="show('gear')">gear</button>
+  <button onclick="show('summary')">summary</button><button onclick="show('rides')">rides</button><button onclick="show(null)">close</button>
+  <button onclick="setGear(g=>g.trainer.link='lost')">trainer lost</button><button onclick="setGear(g=>g.trainer.link='ok')">trainer ok</button>
+  <button onclick="fake.data.strava.connected=!fake.data.strava.connected; show(fake.view.panel)">toggle strava</button>
+  <button onclick="fake.view.riding=!fake.view.riding; emit('view',{...fake.view})">toggle riding</button>
+  <button onclick="fake.view.out=!fake.view.out; emit('view',{...fake.view})">toggle out</button>
+</div>
+</body>
+<script>
+  // Pull markup + styles from the real page so the harness never drifts.
+  fetch(`../app/ui/${page}.html`).then((r) => r.text()).then((html) => {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    document.head.append(...doc.querySelectorAll('style'));
+    document.body.append(...[...doc.body.children].filter((n) => n.tagName !== 'SCRIPT'));
+    const a = document.createElement('script'); a.src = '../app/ui/common.js';
+    a.onload = () => { const b = document.createElement('script'); b.src = `../app/ui/${page}.js`; document.body.append(b); };
+    document.body.append(a);
+  });
+</script>
+</html>

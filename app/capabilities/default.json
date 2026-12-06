@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Start screen and overlay widgets",
-  "windows": ["home", "power", "step", "workout"],
+  "description": "Corner, panel and ride widgets",
+  "windows": ["corner", "panel", "power", "step", "workout"],
   "permissions": ["core:default"]
 }

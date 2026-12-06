@@ -72,30 +72,51 @@ Tauri 2: Rust core + web UI (system webview: WebKitGTK on Linux, WebView2 on Win
 
 ## The app (`app/`, Tauri 2, no Node: the UI is plain HTML/JS in `app/ui/`)
 ```
-cd app && cargo run                         # start screen; widgets appear when a ride starts
+cd app && cargo run                         # corner button bottom-right; first start opens the setup
 cargo run -- --start free                   # dev: start right away (free | workout:<id> | random:<min>)
-cargo test                                  # engine + workout tests
+WF_SPEED=6 cargo run -- --start workout:over-unders   # dev: ride clock 6x faster
+XDG_CONFIG_HOME=/tmp/x XDG_DATA_HOME=/tmp/x cargo run # dev: fresh settings + rides (clean first start)
+cargo test                                  # engine, gear, recorder, FIT, Strava connect page
 ```
-- `src/engine.rs` ride state: target (ERG), clock, pause (manual / auto after grace / "waiting" until
-  the first pedal stroke), 5 s ease-in after start/resume, free-ride history, kJ, 5 s power trace.
-  Ticked at 4 Hz by a thread in `main.rs`, which emits the `ride` snapshot to every window.
-- `src/trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider; home screen has a Pedalling toggle).
-  The Bluetooth FTMS trainer will be a second implementation. No Bluetooth on the owner's desktop.
-- `src/workout.rs` blocks -> steps, built-in workouts, seeded random generator.
-- `src/config.rs` JSON in the OS config dir (Linux `~/.config/net.wattforge.app/config.json`):
-  FTP, auto-pause, free-ride watts, difficulty per workout, widget positions, last ride, hotkeys.
-- `src/overlay.rs` + `ui/overlay.html|js`: three widget windows (power, step, workout), one page that
-  picks its widget by window label. Override-redirect on Linux (`WF_MANAGED=1` = normal windows for
-  debugging); the page drags its window itself and resizes it to fit its content.
-- `ui/home.html|js` start screen: Free ride, Again, Random 30/45/60/90, workouts, FTP + auto-pause;
-  while riding: pause, finish, +/-, sim controls.
-- Design reference: `design/overlay.html` (standalone prototype). `design/widget-harness.html` shows
-  the real widget page in a browser with a fake Tauri API (serve the repo over http to use it).
+Windows (all override-redirect on Linux, `WF_MANAGED=1` = normal windows for debugging; each page
+resizes its window to its content via `fit`):
+- **corner** (`ui/corner.*`, fixed bottom-right): bike button (not riding: start panel; riding: full
+  <-> small widgets), ride menu button, the small widget, and a red warning when gear drops out.
+- **panel** (`ui/panel.*`, opens above the corner): views setup (gear + base watt), start, workouts,
+  ride menu (pause, size, +/-, gear, settings, finish, sim controls), settings, gear, summary, rides.
+  Rust owns which view is open (`panel` command, `view` event).
+- **power / step / workout** (`ui/overlay.*`): the full widgets; draggable, positions saved. They fly
+  out of / back into the corner (Rust moves the windows + GTK opacity, `overlay::set_widgets`).
+- `ui/common.js` shared helpers (fit, repaint nudge, zone colours).
+
+Rust (`src/`):
+- `engine.rs` ride state: ERG target, clock, pause (manual / auto / "waiting" for the first stroke /
+  "lost" trainer), 5 s ease-in, free-ride history, kJ, 3 s power average for the screen,
+  `around_step_change()` for the pop-up. Ticked at 4 Hz by `tick()` in `main.rs`.
+- `gear.rs` trainer / HR / cadence: search, auto-connect the first found, switch, retry, drops come
+  back by themselves, cadence from the trainer. Only a simulated radio so far (`sim_drop` to test).
+- `trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider). Bluetooth FTMS comes later.
+- `recorder.rs` one CSV line per second while riding (fsync every 5 s) in the data dir
+  (Linux `~/.local/share/net.wattforge.app/rides/`); at Finish -> `.fit` + `.json` (totals, Strava
+  state). A CSV without `.json` at startup = crashed ride, finished then.
+- `fit.rs` minimal FIT activity writer (records, pause events, lap, session cycling/indoor, activity);
+  checked against the `fitparser` crate in tests.
+- `strava.rs` connect: local page on 127.0.0.1 (paste the rider's own API app Client ID/Secret, then
+  Strava OAuth, scope `activity:write`); upload `.fit` + poll until processed; refresh tokens.
+  Auto-upload after Finish (setting, default on); stuck/offline uploads retried at startup.
+  Strava API apps start with room for 1 athlete: each rider uses their own API app.
+- `config.rs` JSON in the config dir (`~/.config/net.wattforge.app/config.json`, mode 0600): FTP,
+  auto-pause, pop-up, full/small, gear, widget positions, difficulty per workout, Strava, hotkeys
+  (ctrl+shift+Up/Down/Space/W).
+- `workout.rs` blocks -> steps, built-in workouts, seeded random generator.
+- Design: `design/overlay.html` (widgets), `design/kiosk.html` (kiosk + WattForge mockup).
+  Harnesses with a fake Tauri API (serve the repo: `python3 -m http.server 8765`):
+  `design/widget-harness.html?w=power|step|workout`, `design/panel-harness.html[?page=corner]`.
 
 **Painting gotcha (Linux):** the widget windows are cleared on every frame and WebKitGTK only redraws
 what changed, so any partial update (one number, a CSS transition, a hover) wipes the rest of the
-widget. Hence: no transitions/hover in `overlay.html`, `repaintAll()` in `overlay.js` nudges the
-background alpha on every update and pointer event, and Rust queues a full GTK redraw each tick.
+widget. Hence: no transitions/hover in the pages, every page nudges its background alpha on each
+update and pointer event (`repaintAll` / `repainter`), and Rust queues a full GTK redraw each tick.
 The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays disabled.
 
 ## Biggest technical risk: staying on top of fullscreen video
@@ -119,5 +140,10 @@ The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays
 - [x] 2026-11-26 overlay design approved (`design/overlay.html`).
 - [x] Workout engine + widgets + start screen (free ride, random, built-ins, "again") on a simulated
   trainer; widgets verified over fullscreen mpv on KDE. Not yet: favourites, Windows build.
-- [ ] Recorder + FIT export; server in Docker; Strava upload; Garmin FIT flow.
+- [x] 2026-12-06 corner + panel replace the start window; small widget + step-change pop-up (fly
+  animation); first-start setup, gear panel and lost-device handling on simulated gear; 3 s power.
+  Corner pop-up verified on KDE; panel views checked in the harness only (not clicked in the app).
+- [x] 2026-12-06 recorder + FIT export + crash recovery; Strava connect + upload (tested up to the
+  OAuth redirect; a real upload is not tried yet: needs the owner's Strava API app).
+- [ ] Server in Docker; Garmin FIT flow; more sync targets.
 - [ ] Workout editor + .zwo/.erg/.mrc import.

@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::gear::Remembered;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
@@ -21,6 +23,37 @@ pub struct Config {
     /// What was started last: "free", "workout:<id>" or "random:<minutes>".
     pub last: Option<String>,
     pub hotkeys: Hotkeys,
+    /// First start done (gear connected, base watt set).
+    pub setup_done: bool,
+    /// Full widgets (true) or the small widget in the corner (false) while riding.
+    pub full: bool,
+    /// With the small widget showing, bring out the full widgets around each step change.
+    pub peek: bool,
+    pub gear: Remembered,
+    pub strava: Strava,
+}
+
+/// Strava API access. The rider makes their own API app on strava.com (client id + secret);
+/// tokens come from the OAuth flow in `strava.rs`. Stays on this computer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Strava {
+    pub client_id: String,
+    pub client_secret: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Unix time the access token stops working.
+    pub expires_at: i64,
+    /// Who is connected ("Firstname L."), empty if not connected.
+    pub athlete: String,
+    /// Upload each ride when it's finished.
+    pub auto_upload: bool,
+}
+
+impl Strava {
+    pub fn connected(&self) -> bool {
+        !self.refresh_token.is_empty()
+    }
 }
 
 /// Global shortcuts (they must work while the video player has keyboard focus).
@@ -30,11 +63,13 @@ pub struct Hotkeys {
     pub harder: String,
     pub easier: String,
     pub pause: String,
+    /// Full widgets <-> small widget.
+    pub size: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { harder: "ctrl+shift+ArrowUp".into(), easier: "ctrl+shift+ArrowDown".into(), pause: "ctrl+shift+Space".into() }
+        Self { harder: "ctrl+shift+ArrowUp".into(), easier: "ctrl+shift+ArrowDown".into(), pause: "ctrl+shift+Space".into(), size: "ctrl+shift+KeyW".into() }
     }
 }
 
@@ -48,6 +83,11 @@ impl Default for Config {
             layout: HashMap::new(),
             last: None,
             hotkeys: Hotkeys::default(),
+            setup_done: false,
+            full: true,
+            peek: true,
+            gear: Remembered::default(),
+            strava: Strava { auto_upload: true, ..Default::default() },
         }
     }
 }
@@ -64,6 +104,12 @@ pub fn save(path: &Path, c: &Config) {
         // Write then rename, so a crash never leaves a half-written config.
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(c)?)?;
+        // Holds Strava tokens: only for this user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::fs::rename(&tmp, path)
     };
     if let Err(e) = write() {

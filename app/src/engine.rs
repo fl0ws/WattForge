@@ -34,6 +34,8 @@ pub enum Pause {
     Manual,
     /// Stopped pedalling for longer than the grace period.
     Auto,
+    /// The trainer stopped answering; picks up again (easing in) when it's back.
+    Lost,
 }
 
 pub struct Engine {
@@ -58,6 +60,8 @@ pub struct Engine {
     trace: Vec<(f64, f64)>,
     /// Recent (dt, power) samples for the on-screen average.
     recent: VecDeque<(f64, f64)>,
+    trainer_ok: bool,
+    hr_ok: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -90,6 +94,26 @@ pub struct Snapshot {
     pub trace_last: Option<(f64, f64)>,
     pub trainer: String,
     pub pedaling: Option<bool>,
+    /// False while the trainer / heart-rate strap is not connected (the screen shows "--").
+    pub trainer_ok: bool,
+    pub hr_ok: bool,
+}
+
+/// Bring the full widgets out with the small widget showing: the last 5 s of a step and the
+/// first 10 s of the next one ("Pop up at step changes").
+pub const PEEK_BEFORE_S: f64 = 5.0;
+pub const PEEK_AFTER_S: f64 = 10.0;
+
+impl Snapshot {
+    pub fn around_step_change(&self) -> bool {
+        if self.mode != Mode::Workout || self.pause != Pause::None || self.finished || self.step_index < 0 {
+            return false;
+        }
+        let i = self.step_index as usize;
+        let st = &self.steps[i];
+        let left = st.t0 + st.dur - self.t;
+        (left <= PEEK_BEFORE_S && i + 1 < self.steps.len()) || (i > 0 && self.t - st.t0 < PEEK_AFTER_S)
+    }
 }
 
 impl Engine {
@@ -114,6 +138,8 @@ impl Engine {
             kj: 0.0,
             trace: Vec::new(),
             recent: VecDeque::new(),
+            trainer_ok: true,
+            hr_ok: true,
         }
     }
 
@@ -157,8 +183,25 @@ impl Engine {
         self.mode
     }
 
+    /// Which devices are connected (from the gear). Without a trainer the ride pauses.
+    pub fn set_links(&mut self, trainer_ok: bool, hr_ok: bool) {
+        self.trainer_ok = trainer_ok;
+        self.hr_ok = hr_ok;
+    }
+
+    /// The latest raw readings (what gets recorded); `None` for a device that isn't connected.
+    pub fn sample(&self) -> (Option<f64>, Option<f64>, Option<f64>) {
+        let t = self.trainer_ok.then_some(());
+        (t.map(|_| self.last.power), t.map(|_| self.last.cadence), self.hr_ok.then_some(self.last.hr))
+    }
+
+    pub fn pause(&self) -> Pause {
+        self.pause
+    }
+
     pub fn toggle_pause(&mut self) {
         self.pause = match self.pause {
+            Pause::Lost => Pause::Lost,
             Pause::None => Pause::Manual,
             _ => {
                 self.ease = 0.0;
@@ -215,7 +258,11 @@ impl Engine {
     }
 
     pub fn tick(&mut self, dt: f64) {
-        let s = self.trainer.tick(dt);
+        let mut s = self.trainer.tick(dt);
+        if !self.trainer_ok {
+            s.power = 0.0;
+            s.cadence = 0.0;
+        }
         self.last = s;
         self.recent.push_back((dt, s.power));
         let mut span: f64 = self.recent.iter().map(|&(d, _)| d).sum();
@@ -231,6 +278,12 @@ impl Engine {
         let pedaling = s.cadence >= PEDALING_RPM;
         self.still_for = if pedaling { 0.0 } else { self.still_for + dt };
         match self.pause {
+            Pause::Lost if self.trainer_ok => {
+                self.pause = Pause::None;
+                self.ease = 0.0;
+                self.still_for = 0.0;
+            }
+            Pause::None | Pause::Auto if !self.trainer_ok && !self.finished => self.pause = Pause::Lost,
             Pause::Waiting | Pause::Auto if pedaling => {
                 self.pause = Pause::None;
                 self.ease = 0.0;
@@ -310,6 +363,8 @@ impl Engine {
             trace_last: self.trace.last().copied(),
             trainer: self.trainer.name().to_string(),
             pedaling: self.trainer.pedaling(),
+            trainer_ok: self.trainer_ok,
+            hr_ok: self.hr_ok,
         }
     }
 }
@@ -381,6 +436,48 @@ mod tests {
             let p = e.snapshot().power;
             assert!((p - 200.0).abs() < 5.0, "shown {p:.0} W, raw swings 150..250 W");
         }
+    }
+
+    #[test]
+    fn lost_trainer_pauses_and_eases_back_in() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 10.0);
+        e.start_free(150.0);
+        run(&mut e, 20.0);
+        e.set_links(false, true);
+        run(&mut e, 1.0);
+        let at = e.snapshot().t;
+        assert_eq!(e.snapshot().pause, Pause::Lost);
+        run(&mut e, 30.0);
+        assert_eq!(e.snapshot().t, at, "clock stops");
+        assert_eq!(e.sample().0, None, "nothing to record");
+        e.toggle_pause();
+        assert_eq!(e.snapshot().pause, Pause::Lost, "can't resume without a trainer");
+        e.set_links(true, true);
+        run(&mut e, 1.0);
+        assert_eq!(e.snapshot().pause, Pause::None);
+        assert!(e.snapshot().target < 150.0, "eases back in");
+    }
+
+    #[test]
+    fn pops_up_around_step_changes_only() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 0.0);
+        let w = builtins().into_iter().find(|w| w.id == "over-unders").unwrap();
+        e.start_workout(w, 1.0);
+        let first = e.snapshot().steps[0].dur;
+        let mut seen = Vec::new();
+        for _ in 0..((first + 30.0) * 4.0) as usize {
+            e.tick(0.25);
+            let s = e.snapshot();
+            seen.push((s.t, s.around_step_change()));
+        }
+        let on: Vec<f64> = seen.iter().filter(|(_, p)| *p).map(|(t, _)| *t).collect();
+        let (lo, hi) = (on[0], *on.last().unwrap());
+        assert!((lo - (first - PEEK_BEFORE_S)).abs() <= 0.5, "starts 5 s before: {lo}");
+        assert!((hi - (first + PEEK_AFTER_S)).abs() <= 0.5, "ends 10 s after: {hi}");
+        assert_eq!(on.len() as f64, (hi - lo) * 4.0 + 1.0, "one stretch");
+        e.start_free(150.0);
+        run(&mut e, 30.0);
+        assert!(!e.snapshot().around_step_change(), "free ride has no steps to announce");
     }
 
     #[test]
