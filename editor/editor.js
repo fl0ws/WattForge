@@ -133,6 +133,7 @@ function setSync(text, cls = '') {
 let all = [];          // saved workouts
 let cur = null;        // the one being edited (a copy)
 let sel = null;        // selected block: path of indices into cur.blocks (repeats: [i, j, ...])
+let selN = 1;          // how many neighbours are selected, from sel on (same level): repeat several at once
 let dirty = false;
 let msg = { text: '', err: false };
 let undo = [], redo = [];
@@ -146,9 +147,27 @@ function at(path, blocks = cur.blocks) {
 function parentOf(path) {
   return [path.length > 1 ? at(path.slice(0, -1)).blocks : cur.blocks, path.at(-1)];
 }
+/** The selected blocks' paths (one, or a run of neighbours). */
+function selPaths() {
+  if (!sel) return [];
+  const [arr, i] = parentOf(sel);
+  const n = Math.max(1, Math.min(selN, arr.length - i));
+  return Array.from({ length: n }, (_, k) => [...sel.slice(0, -1), i + k]);
+}
+const many = () => selPaths().length > 1;
+const canMore = () => { const [arr, i] = parentOf(sel); return i + selPaths().length < arr.length; };
+/** Shift-click: select from the current block to this one (same level only). */
+function extendTo(path) {
+  if (!sel || path.length !== sel.length || path.slice(0, -1).join('.') !== sel.slice(0, -1).join('.')) return false;
+  const a = Math.min(sel.at(-1), path.at(-1)), b = Math.max(sel.at(-1) + selPaths().length - 1, path.at(-1));
+  const lo = Math.min(a, sel.at(-1));
+  sel = [...sel.slice(0, -1), lo];
+  selN = b - lo + 1;
+  return true;
+}
 /** Record the state before a change (for undo), then mark unsaved. */
 function change() {
-  undo.push(JSON.stringify({ blocks: cur.blocks, sel, name: cur.name, description: cur.description }));
+  undo.push(JSON.stringify({ blocks: cur.blocks, sel, selN, name: cur.name, description: cur.description }));
   if (undo.length > 200) undo.shift();
   redo = [];
   dirty = true;
@@ -156,10 +175,10 @@ function change() {
 }
 function restore(from, to) {
   if (!from.length) return;
-  to.push(JSON.stringify({ blocks: cur.blocks, sel, name: cur.name, description: cur.description }));
+  to.push(JSON.stringify({ blocks: cur.blocks, sel, selN, name: cur.name, description: cur.description }));
   const s = JSON.parse(from.pop());
   Object.assign(cur, { blocks: s.blocks, name: s.name, description: s.description });
-  sel = s.sel;
+  sel = s.sel; selN = s.selN || 1;
   dirty = true;
   render();
 }
@@ -231,12 +250,13 @@ function drawChart() {
   const top = Math.max(1.4, ...steps.map((s) => Math.max(s.from, s.to)) ) * 1.08;
   geo = { total, top, steps };
   const x = (t) => (t / total) * VW, y = (f) => VH - (f / top) * VH;
-  const selKey = sel ? sel.join('.') : null;
+  const selKeys = selPaths().map((p) => p.join('.'));
+  const selKey = selKeys.length ? selKeys[0] : null;
   const tmpl = (p) => p.filter((v, i) => p[i - 1] !== 'r' && v !== 'r').join('.'); // drop the repeat round
   let defs = '', body = '';
   steps.forEach((s, i) => {
     const key = tmpl(s.path);
-    const on = selKey !== null && (key === selKey || key.startsWith(selKey + '.'));
+    const on = selKeys.some((k) => key === k || key.startsWith(k + '.'));
     let fill = zoneOf(s.from).color;
     if (s.from !== s.to) {
       defs += `<linearGradient id="g${i}"><stop offset="0" stop-color="${zoneOf(s.from).color}"/><stop offset="1" stop-color="${zoneOf(s.to).color}"/></linearGradient>`;
@@ -267,14 +287,14 @@ function drawChart() {
   };
   walk(cur.blocks, 0, []);
   const labels = brackets.map((b) => `<button class="rep" data-path="${b.key}" style="position:absolute;left:${(b.t0 / total) * 100}%;width:${((b.t1 - b.t0) / total) * 100}%;
-    top:${4 + b.depth * 24}px;height:22px;border-top:2px solid ${selKey === b.key ? 'var(--accent)' : 'rgba(255,255,255,0.45)'};
-    font:600 13px PlexMono;color:${selKey === b.key ? 'var(--accent)' : 'var(--text)'};text-align:left;padding-left:4px">${b.label}</button>`).join('');
+    top:${4 + b.depth * 24}px;height:22px;border-top:2px solid ${selKeys.includes(b.key) ? 'var(--accent)' : 'rgba(255,255,255,0.45)'};
+    font:600 13px PlexMono;color:${selKeys.includes(b.key) ? 'var(--accent)' : 'var(--text)'};text-align:left;padding-left:4px">${b.label}</button>`).join('');
   $('svg').innerHTML = `<defs>${defs}</defs>${grid}${body}`;
-  $('overlay').innerHTML = `${axis}${labels}<div class="hint">${sel ? 'Drag up/down: level · drag the right edge: length' : 'Tap a block to change it'}</div>`;
+  $('overlay').innerHTML = `${axis}${labels}<div class="hint">${many() ? 'Shift-click (or "Select the next one too") to add blocks' : sel ? 'Drag up/down: level · drag the right edge: length · Shift-click: select several' : 'Tap a block to change it'}</div>`;
   $('tl').innerHTML = `<span>0:00</span><span>${fmt(total / 2)}</span><span>${fmt(total)}</span>`;
   $('overlay').querySelectorAll('.rep').forEach((b) => {
     b.onpointerdown = (e) => e.stopPropagation();
-    b.onclick = () => { sel = b.dataset.path.split('.').map(Number); render(); };
+    b.onclick = (e) => { const p = b.dataset.path.split('.').map(Number); if (!(e.shiftKey && extendTo(p))) { sel = p; selN = 1; } render(); };
   });
 }
 
@@ -289,9 +309,10 @@ function wireChart() {
     const path = s.path.filter((v, i) => v !== 'r' && s.path[i - 1] !== 'r');
     const b = at(path);
     const xEnd = r.left + ((s.t0 + s.dur) / geo.total) * r.width;
+    if (e.shiftKey && extendTo(path)) return render();
     const mode = Math.abs(e.clientX - xEnd) < 14 ? 'dur'
       : b.type === 'ramp' ? (t < s.t0 + s.dur / 2 ? 'from' : 'to') : 'level';
-    sel = path;
+    sel = path; selN = 1;
     const start = { x: e.clientX, y: e.clientY, b: clone(b), secPerPx: geo.total / r.width, fPerPx: geo.top / r.height };
     let moved = false;
     svg.setPointerCapture(e.pointerId);
@@ -320,6 +341,13 @@ function wattHint(f) { return `${Math.round(f * ftp)} W`; }
 
 function renderInspector() {
   if (!sel) return `<div class="msg">Tap a block in the profile to change it, or add one.</div>`;
+  if (many()) {
+    const bs = selPaths().map((p) => at(p));
+    return `<div class="insp">
+      <span class="label">Selected</span><div class="vals"><span class="u">${bs.length} blocks · ${fmt(totalSecs(bs))}</span></div>
+      <span class="label">Repeat</span><div class="vals"><button class="btn sm" data-act="repeat">Repeat these ${bs.length}</button><span class="u">They go round together: ${bs.map((x) => x.type === 'repeat' ? 'a repeat' : x.type).join(', ')}, then again.</span></div>
+    </div>`;
+  }
   const b = at(sel);
   const timeField = (key, label) => `<div class="field"><span class="label">${label}</span>
       <button class="step" data-nudge="${key}" data-d="-15">−</button><input data-time="${key}" value="${fmt(b[key])}"><button class="step" data-nudge="${key}" data-d="15">+</button></div>`;
@@ -382,21 +410,29 @@ function insert(block) {
   if (!sel) { cur.blocks.push(block); sel = [cur.blocks.length - 1]; }
   else {
     const target = at(sel);
-    if (target.type === 'repeat') { target.blocks.push(block); sel = [...sel, target.blocks.length - 1]; }
-    else { const [arr, i] = parentOf(sel); arr.splice(i + 1, 0, block); sel = [...sel.slice(0, -1), i + 1]; }
+    if (target.type === 'repeat' && !many()) { target.blocks.push(block); sel = [...sel, target.blocks.length - 1]; }
+    else { const [arr] = parentOf(sel); const i = selPaths().at(-1).at(-1); arr.splice(i + 1, 0, block); sel = [...sel.slice(0, -1), i + 1]; }
   }
+  selN = 1;
   render();
 }
 
 const ACT = {
   addSteady: () => insert({ type: 'steady', dur: 300, level: sel && at(sel).type === 'steady' ? at(sel).level : 0.65 }),
   addRamp: () => insert({ type: 'ramp', dur: 300, from: 0.5, to: 0.8 }),
-  repeat: () => {
+  repeat: () => { // the selected block(s) go round together
     if (!sel) return;
     change();
     const [arr, i] = parentOf(sel);
-    arr.splice(i, 1, { type: 'repeat', count: 3, blocks: [arr[i]] });
+    const n = selPaths().length;
+    arr.splice(i, n, { type: 'repeat', count: 3, blocks: arr.slice(i, i + n) });
+    selN = 1;
     render();
+  },
+  more: () => { // touch: select the next block too
+    if (!sel) return;
+    const [arr, i] = parentOf(sel);
+    if (i + selPaths().length < arr.length) { selN = selPaths().length + 1; render(); }
   },
   pull: () => { // repeat selected: take the block after it in
     const [arr, i] = parentOf(sel);
@@ -419,12 +455,13 @@ const ACT = {
     render();
   },
   toramp: () => { change(); const b = at(sel); const { dur, level } = b; delete b.level; Object.assign(b, { type: 'ramp', dur, from: Math.max(0.3, level - 0.15), to: level }); render(); },
-  duplicate: () => {
+  duplicate: () => { // the copy goes right after (several: as a run, selected)
     if (!sel) return;
     change();
     const [arr, i] = parentOf(sel);
-    arr.splice(i + 1, 0, clone(arr[i]));
-    sel = [...sel.slice(0, -1), i + 1];
+    const n = selPaths().length;
+    arr.splice(i + n, 0, ...clone(arr.slice(i, i + n)));
+    sel = [...sel.slice(0, -1), i + n];
     render();
   },
   left: () => move(-1),
@@ -433,7 +470,8 @@ const ACT = {
     if (!sel) return;
     change();
     const [arr, i] = parentOf(sel);
-    arr.splice(i, 1);
+    arr.splice(i, selPaths().length);
+    selN = 1;
     // an emptied repeat goes too
     if (sel.length > 1 && !arr.length) { const [pa, pi] = parentOf(sel.slice(0, -1)); pa.splice(pi, 1); sel = null; }
     else sel = arr.length ? [...sel.slice(0, -1), Math.min(i, arr.length - 1)] : null;
@@ -444,7 +482,7 @@ ACT.tosteady = () => { // ramp -> steady at its average
  change(); const b = at(sel); const dur = b.dur, lv = Math.round(((b.from + b.to) / 2) * 100) / 100; delete b.from; delete b.to; Object.assign(b, { type: 'steady', dur, level: lv }); render(); };
 
 function move(d) {
-  if (!sel) return;
+  if (!sel || many()) return;
   const [arr, i] = parentOf(sel);
   const j = i + d;
   if (j < 0 || j >= arr.length) return;
@@ -553,10 +591,11 @@ function render(chartOnly = false) {
     <div id="chartwrap">${chartShell()}</div>
     <div class="tools">
       <button class="btn sm" data-act="addSteady">+ Steady</button><button class="btn sm" data-act="addRamp">+ Ramp</button>
-      <button class="btn sm" data-act="repeat" ${sel && at(sel).type !== 'repeat' ? '' : 'disabled'}>Repeat it</button>
+      <button class="btn sm" data-act="more" ${sel && canMore() ? '' : 'disabled'}>Select the next one too</button>
+      <button class="btn sm" data-act="repeat" ${sel && (many() || at(sel).type !== 'repeat') ? '' : 'disabled'}>${many() ? `Repeat these ${selPaths().length}` : 'Repeat it'}</button>
       <button class="btn sm" data-act="duplicate" ${sel ? '' : 'disabled'}>Duplicate</button>
-      <button class="btn sm" data-act="left" ${sel ? '' : 'disabled'} aria-label="Move left">←</button><button class="btn sm" data-act="right" ${sel ? '' : 'disabled'} aria-label="Move right">→</button>
-      <span class="sp"></span><button class="btn sm danger" data-act="remove" ${sel ? '' : 'disabled'}>Remove block</button>
+      <button class="btn sm" data-act="left" ${sel && !many() ? '' : 'disabled'} aria-label="Move left">←</button><button class="btn sm" data-act="right" ${sel && !many() ? '' : 'disabled'} aria-label="Move right">→</button>
+      <span class="sp"></span><button class="btn sm danger" data-act="remove" ${sel ? '' : 'disabled'}>${many() ? `Remove these ${selPaths().length}` : 'Remove block'}</button>
     </div>
     <div id="insp">${renderInspector()}</div>
     <div class="totals" id="tot">${totalsHtml()}</div>
