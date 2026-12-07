@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WattForge – restyle directions</title>
+<style>
+@font-face { font-family: Plex; font-weight: 400; src: url(fonts/IBMPlexSans-Regular.ttf); }
+@font-face { font-family: Plex; font-weight: 500; src: url(fonts/IBMPlexSans-Medium.ttf); }
+@font-face { font-family: Plex; font-weight: 600; src: url(fonts/IBMPlexSans-SemiBold.ttf); }
+@font-face { font-family: Plex; font-weight: 700; src: url(fonts/IBMPlexSans-Bold.ttf); }
+@font-face { font-family: PlexCond; font-weight: 600; src: url(fonts/IBMPlexSansCondensed-SemiBold.ttf); }
+@font-face { font-family: PlexCond; font-weight: 700; src: url(fonts/IBMPlexSansCondensed-Bold.ttf); }
+@font-face { font-family: PlexMono; font-weight: 400; src: url(fonts/IBMPlexMono-Regular.ttf); }
+@font-face { font-family: PlexMono; font-weight: 500; src: url(fonts/IBMPlexMono-Medium.ttf); }
+
+:root { --z1: #9aa3b2; --z2: #3f9dff; --z3: #2fd380; --z4: #ffa628; --z5: #ff4f63; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family: Plex, sans-serif; overflow: hidden; }
+.bar { position: fixed; left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #111; z-index: 9;
+  font: 500 14px Plex, sans-serif; color: #aaa; border-bottom: 1px solid #222; }
+.bar button { font: 600 14px Plex, sans-serif; color: #ddd; background: #222; border: 1px solid #333; padding: 8px 14px; border-radius: 4px; cursor: pointer; }
+.bar button.on { background: #fff; color: #000; }
+.bar .why { margin-left: 14px; color: #888; }
+#stage { position: absolute; left: 50%; top: calc(50% + 26px); width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; }
+
+/* ---------- stand-in film frame (no real footage) ---------- */
+.film { position: absolute; inset: 0; background:
+  radial-gradient(ellipse 60% 40% at 68% 38%, rgba(255, 196, 140, 0.55), transparent 70%),
+  linear-gradient(#2a3448 0%, #6b5a66 38%, #c88a62 55%, #3b2a2a 56%, #1b1517 100%); }
+.film::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 52%; background: #120f12;
+  clip-path: polygon(0 30%, 12% 18%, 22% 26%, 35% 8%, 48% 22%, 60% 12%, 72% 24%, 84% 10%, 100% 20%, 100% 100%, 0 100%); }
+.film::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 30%; background: #0a0809;
+  clip-path: polygon(0 40%, 18% 22%, 30% 36%, 44% 18%, 58% 34%, 70% 20%, 86% 38%, 100% 26%, 100% 100%, 0 100%); }
+.caption { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); font: 500 30px Plex; color: #fff; text-shadow: 0 2px 6px #000; opacity: 0.0; }
+
+.dir { position: absolute; inset: 0; display: none; }
+.dir.on { display: block; }
+.num { font-variant-numeric: tabular-nums; }
+.note { position: absolute; right: 40px; top: 400px; width: 440px; font: 400 17px/1.45 Plex; color: #e8e8e8; background: rgba(0,0,0,0.55); padding: 16px 18px; border-left: 3px solid #fff; display: none; }
+body.notes .note { display: block; }
+
+/* =====================================================================
+   A — INSTRUMENT: flat black panels, hairlines, condensed numerals,
+   square corners, one accent. Same language as WattForge OS.
+   ===================================================================== */
+.A .panel { position: absolute; background: rgba(11, 11, 12, 0.86); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; }
+.A .lbl { font: 500 13px PlexMono, monospace; letter-spacing: 0.16em; text-transform: uppercase; color: #8d8c87; }
+.A .power { left: 40px; top: 40px; width: 470px; padding: 18px 22px 16px; }
+.A .power .row { display: flex; align-items: flex-end; justify-content: space-between; }
+.A .power .w { font: 600 112px/0.82 PlexCond; letter-spacing: -0.02em; }
+.A .power .w small { font: 500 22px Plex; color: #8d8c87; margin-left: 6px; letter-spacing: 0; }
+.A .power .side { text-align: right; padding-bottom: 4px; }
+.A .power .side div { font: 600 34px/1.05 PlexCond; }
+.A .power .side span { font: 500 12px PlexMono; color: #8d8c87; letter-spacing: 0.12em; margin-left: 6px; }
+.A .meter { position: relative; height: 10px; background: rgba(255,255,255,0.1); margin: 16px 0 12px; }
+.A .meter .fill { position: absolute; inset: 0 auto 0 0; background: var(--z4); }
+.A .meter .tick { position: absolute; top: -6px; bottom: -6px; width: 3px; background: #fff; }
+.A .tgt { display: flex; align-items: center; gap: 12px; font: 400 17px Plex; color: #b9b8b2; }
+.A .tgt b { font: 600 24px PlexCond; color: #fff; }
+.A .adj { width: 52px; height: 44px; border: 1px solid rgba(255,255,255,0.2); border-radius: 3px; display: grid; place-items: center; font: 500 26px Plex; }
+.A .tgt .pct { margin-left: auto; font: 500 15px PlexMono; color: #8d8c87; }
+.A .step { left: 532px; top: 40px; width: 420px; padding: 18px 22px; }
+.A .step .now { display: flex; align-items: baseline; gap: 12px; margin-top: 6px; }
+.A .step .now .t { font: 600 84px/0.85 PlexCond; }
+.A .step .now .w { font: 600 34px PlexCond; color: var(--z4); margin-left: auto; }
+.A .step .prog { height: 6px; background: rgba(255,255,255,0.1); margin: 14px 0 12px; }
+.A .step .prog i { display: block; height: 100%; width: 82%; background: #fff; }
+.A .step .next { display: flex; gap: 10px; align-items: center; font: 400 18px Plex; color: #b9b8b2; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 12px; }
+.A .step .next .sw { width: 14px; height: 14px; background: var(--z3); }
+.A .step .next b { color: #fff; font-weight: 600; }
+.A .step .next .c { margin-left: auto; font: 500 14px PlexMono; color: #8d8c87; }
+.A .work { left: 40px; right: 220px; bottom: 40px; height: 168px; padding: 14px 20px 16px; }
+.A .work .hd { display: flex; gap: 28px; align-items: baseline; }
+.A .work .hd .nm { font: 600 20px Plex; margin-right: auto; }
+.A .work .hd span { font: 400 15px Plex; color: #8d8c87; }
+.A .work .hd b { font: 600 22px PlexCond; color: #fff; margin-left: 6px; }
+.A .work svg { position: absolute; left: 20px; right: 20px; bottom: 14px; height: 96px; width: calc(100% - 40px); }
+.A .corner { right: 40px; bottom: 40px; width: 160px; height: 168px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.A .corner .b { flex: 1; border: 1px solid rgba(255,255,255,0.18); border-radius: 3px; display: grid; place-items: center; font: 500 14px PlexMono; letter-spacing: 0.1em; color: #b9b8b2; }
+.A .mini { right: 40px; top: 300px; width: 330px; padding: 14px 18px; display: grid; grid-template-columns: auto 1fr; gap: 2px 16px; }
+.A .mini .w { font: 600 64px/0.9 PlexCond; grid-row: span 2; }
+.A .mini .hr { font: 600 26px PlexCond; text-align: right; }
+.A .mini .hr span { font: 500 12px PlexMono; color: #8d8c87; margin-left: 4px; }
+.A .mini .nx { font: 400 15px Plex; color: #b9b8b2; text-align: right; }
+.A .mini .nx b { color: var(--z3); font-weight: 600; }
+.A .tag { position: absolute; font: 500 12px PlexMono; letter-spacing: 0.14em; color: rgba(255,255,255,0.6); }
+
+/* =====================================================================
+   B — BROADCAST: like TV race graphics. Solid blocks, slanted edges,
+   white condensed caps on colour, maximum contrast over moving video.
+   ===================================================================== */
+.B .blk { position: absolute; }
+.B .cap { font: 700 15px PlexCond; letter-spacing: 0.08em; text-transform: uppercase; }
+.B .power { left: 40px; top: 44px; display: flex; height: 132px; }
+.B .power .main { background: #fff; color: #0b0b0c; padding: 10px 26px 0 24px; clip-path: polygon(0 0, 100% 0, calc(100% - 22px) 100%, 0 100%); width: 330px; }
+.B .power .main .cap { color: #555; }
+.B .power .main .w { font: 700 100px/0.86 PlexCond; letter-spacing: -0.03em; }
+.B .power .main .w small { font: 700 26px PlexCond; margin-left: 4px; }
+.B .power .tgtb { background: var(--z4); color: #1a0e00; padding: 12px 40px 0 34px; margin-left: -14px; clip-path: polygon(22px 0, 100% 0, calc(100% - 22px) 100%, 0 100%); }
+.B .power .tgtb .v { font: 700 54px/1 PlexCond; }
+.B .power .tgtb .cap { color: rgba(26, 14, 0, 0.7); }
+.B .power .tgtb .pm { display: flex; gap: 8px; margin-top: 4px; }
+.B .power .tgtb .pm span { width: 46px; height: 30px; background: rgba(26,14,0,0.18); display: grid; place-items: center; font: 700 22px PlexCond; }
+.B .power .vit { background: #0b0b0c; padding: 14px 36px 0 34px; margin-left: -14px; clip-path: polygon(22px 0, 100% 0, calc(100% - 22px) 100%, 0 100%); display: flex; gap: 30px; }
+.B .power .vit .v { font: 700 48px/1 PlexCond; }
+.B .power .vit .cap { color: #8d8c87; }
+.B .step { left: 40px; top: 196px; display: flex; height: 64px; }
+.B .step .lab { background: #0b0b0c; color: #fff; padding: 0 22px; display: flex; align-items: center; gap: 14px; clip-path: polygon(0 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.B .step .lab b { font: 700 34px PlexCond; }
+.B .step .cd { background: var(--z4); color: #1a0e00; padding: 0 30px; display: flex; align-items: center; font: 700 42px PlexCond; margin-left: -10px; clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.B .step .nx { background: rgba(11,11,12,0.8); color: #ddd; padding: 0 30px; display: flex; align-items: center; gap: 12px; margin-left: -10px; font: 600 22px PlexCond; clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.B .step .nx i { width: 14px; height: 14px; background: var(--z3); display: inline-block; }
+.B .work { left: 0; right: 0; bottom: 0; height: 150px; background: linear-gradient(transparent, rgba(0,0,0,0.75) 40%); }
+.B .work .strip { position: absolute; left: 40px; right: 220px; bottom: 34px; height: 70px; }
+.B .work .strip svg { width: 100%; height: 100%; display: block; }
+.B .work .meta { position: absolute; left: 40px; bottom: 112px; display: flex; gap: 0; }
+.B .work .meta div { background: #0b0b0c; padding: 6px 18px; font: 700 20px PlexCond; text-transform: uppercase; letter-spacing: 0.04em; }
+.B .work .meta div:first-child { background: #fff; color: #000; }
+.B .work .meta span { color: #8d8c87; margin-right: 8px; font-weight: 600; }
+.B .corner { right: 40px; bottom: 34px; width: 150px; height: 70px; background: #fff; color: #000; display: grid; place-items: center; font: 700 22px PlexCond; letter-spacing: 0.06em; clip-path: polygon(16px 0, 100% 0, 100% 100%, 0 100%); }
+.B .mini { right: 40px; top: 44px; display: flex; height: 64px; }
+.B .mini div { padding: 0 22px; display: flex; align-items: center; font: 700 40px PlexCond; }
+.B .mini .a { background: #fff; color: #000; }
+.B .mini .b { background: #0b0b0c; font-size: 30px; }
+.B .mini .b small { font: 700 14px PlexCond; color: #8d8c87; margin-left: 6px; }
+.B .mini .c { background: var(--z3); color: #02140a; font-size: 22px; }
+
+/* =====================================================================
+   C — BARE HUD: no boxes. Numbers sit on the film with a soft shadow,
+   effort colour only as a line. Least in the way of the film.
+   ===================================================================== */
+.C .h { position: absolute; text-shadow: 0 1px 2px rgba(0,0,0,0.9), 0 0 18px rgba(0,0,0,0.55); }
+.C .lbl { font: 500 14px PlexMono; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255,255,255,0.75); }
+.C .power { left: 56px; top: 44px; }
+.C .power .w { font: 600 150px/0.8 PlexCond; letter-spacing: -0.03em; }
+.C .power .w small { font: 500 30px Plex; margin-left: 8px; letter-spacing: 0; color: rgba(255,255,255,0.8); }
+.C .power .ln { height: 5px; width: 360px; background: rgba(255,255,255,0.25); margin: 18px 0 12px; position: relative; box-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+.C .power .ln i { position: absolute; inset: 0 auto 0 0; width: 72%; background: var(--z4); }
+.C .power .ln b { position: absolute; top: -7px; bottom: -7px; left: 74%; width: 3px; background: #fff; }
+.C .power .t { font: 500 22px Plex; }
+.C .power .t b { font: 600 30px PlexCond; }
+.C .power .t .pm { display: inline-flex; gap: 6px; margin-left: 12px; vertical-align: middle; }
+.C .power .t .pm span { width: 44px; height: 40px; border: 1.5px solid rgba(255,255,255,0.7); display: grid; place-items: center; font: 500 24px Plex; border-radius: 3px; }
+.C .vit { left: 56px; top: 330px; display: flex; gap: 36px; }
+.C .vit div { font: 600 46px PlexCond; }
+.C .vit span { font: 500 14px PlexMono; letter-spacing: 0.12em; margin-left: 6px; color: rgba(255,255,255,0.75); }
+.C .step { right: 60px; top: 44px; text-align: right; }
+.C .step .t { font: 600 110px/0.8 PlexCond; }
+.C .step .s { font: 500 24px Plex; margin-top: 12px; }
+.C .step .s b { color: var(--z4); font-weight: 600; }
+.C .step .ln { height: 5px; width: 300px; margin: 14px 0 10px auto; background: var(--z4); box-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+.C .step .n { font: 400 20px Plex; color: rgba(255,255,255,0.85); }
+.C .step .n b { color: var(--z3); }
+.C .work { left: 56px; right: 240px; bottom: 50px; height: 70px; }
+.C .work svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.8)); }
+.C .work .meta { position: absolute; left: 0; top: -40px; font: 500 18px Plex; display: flex; gap: 26px; }
+.C .work .meta b { font: 600 24px PlexCond; margin-left: 6px; }
+.C .corner { right: 56px; bottom: 50px; width: 72px; height: 72px; border: 1.5px solid rgba(255,255,255,0.75); border-radius: 50%; display: grid; place-items: center; font: 500 13px PlexMono; text-shadow: none; box-shadow: 0 0 14px rgba(0,0,0,0.5); }
+.C .mini { right: 150px; bottom: 58px; text-align: right; }
+.C .mini .w { font: 600 52px/0.9 PlexCond; }
+.C .mini .s { font: 400 17px Plex; color: rgba(255,255,255,0.85); }
+.C .mini .s b { color: var(--z3); }
+</style>
+</head>
+<body class="notes">
+<div class="bar">
+  <button data-d="A" class="on">A · Instrument</button>
+  <button data-d="B">B · Broadcast</button>
+  <button data-d="C">C · Bare HUD</button>
+  <button id="notesbtn" class="on">Notes</button>
+  <span class="why">Same ride, same data, three looks. Keys 1/2/3 switch. 1920×1080, as on the screen.</span>
+</div>
+
+<div id="stage">
+  <div class="film"></div>
+
+  <!-- ===== A ===== -->
+  <section class="dir A on" data-d="A">
+    <div class="panel power">
+      <div class="lbl">Power · 3 s</div>
+      <div class="row"><div class="w num">257<small>W</small></div>
+        <div class="side"><div class="num">91<span>RPM</span></div><div class="num">158<span>BPM</span></div></div></div>
+      <div class="meter"><div class="fill" style="width:68%"></div><div class="tick" style="left:69.5%"></div></div>
+      <div class="tgt"><span class="adj">−</span>Target <b class="num">262</b> W<span class="adj">+</span><span class="pct num">102 %</span></div>
+    </div>
+    <div class="panel step">
+      <div class="lbl">Over · 4 of 10</div>
+      <div class="now"><span class="t num">0:42</span><span class="lbl">left</span><span class="w num">262 W</span></div>
+      <div class="prog"><i></i></div>
+      <div class="next"><span class="sw"></span>Next <b>Under 3:00</b> 218 W<span class="c">then 5 more</span></div>
+    </div>
+    <div class="panel work">
+      <div class="hd"><span class="nm">Over-unders 5×4</span><span>Elapsed<b class="num">23:40</b></span><span>Left<b class="num">21:20</b></span><span><b class="num">312</b> kJ</span></div>
+      <svg id="profA" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="panel corner"><div class="b">MENU</div><div class="b">RIDE</div></div>
+    <div class="panel mini"><div class="w num">257</div><div class="hr num">158<span>BPM</span></div><div class="nx">Next <b>218 W</b> in 0:42</div></div>
+    <div class="tag" style="right:40px;top:272px">SMALL WIDGET (instead of the three above)</div>
+    <div class="note"><b>A · Instrument.</b> Flat near-black panels, 1 px lines, square corners, big condensed numerals, labels in small mono caps. Colour only where it means effort. The countdown is a plain bar instead of a glowing ring. Matches the new WattForge OS home screen, so kiosk and app look like one product.</div>
+  </section>
+
+  <!-- ===== B ===== -->
+  <section class="dir B" data-d="B">
+    <div class="blk power">
+      <div class="main"><div class="cap">Power</div><div class="w num">257<small>W</small></div></div>
+      <div class="tgtb"><div class="cap">Target · 102 %</div><div class="v num">262</div><div class="pm"><span>−</span><span>+</span></div></div>
+      <div class="vit"><div><div class="cap">Cadence</div><div class="v num">91</div></div><div><div class="cap">Heart</div><div class="v num">158</div></div></div>
+    </div>
+    <div class="blk step">
+      <div class="lab"><span class="cap" style="color:#8d8c87">Over 4/10</span><b>262 W</b></div>
+      <div class="cd num">0:42</div>
+      <div class="nx"><i></i>Next under 3:00 · 218 W</div>
+    </div>
+    <div class="blk work">
+      <div class="meta"><div>Over-unders 5×4</div><div><span>Elapsed</span>23:40</div><div><span>Left</span>21:20</div><div><span>kJ</span>312</div></div>
+      <div class="strip"><svg id="profB" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg></div>
+    </div>
+    <div class="blk corner">MENU</div>
+    <div class="blk mini"><div class="a num">257 W</div><div class="b num">158<small>BPM</small></div><div class="c">NEXT 218 W · 0:42</div></div>
+    <div class="note"><b>B · Broadcast.</b> Borrowed from TV race graphics: solid white / black / effort-coloured blocks with slanted edges, condensed capitals. Very readable over a busy, moving film, and unmistakably "sport". Loud: it owns the screen more than A or C. (Small widget shown top-right.)</div>
+  </section>
+
+  <!-- ===== C ===== -->
+  <section class="dir C" data-d="C">
+    <div class="h power">
+      <div class="lbl">Power</div>
+      <div class="w num">257<small>W</small></div>
+      <div class="ln"><i></i><b></b></div>
+      <div class="t">Target <b class="num">262</b> W · 102 %<span class="pm"><span>−</span><span>+</span></span></div>
+    </div>
+    <div class="h vit"><div class="num">91<span>RPM</span></div><div class="num">158<span>BPM</span></div></div>
+    <div class="h step">
+      <div class="lbl">Over · 4 of 10</div>
+      <div class="t num">0:42</div>
+      <div class="ln"></div>
+      <div class="s"><b>262 W</b> now</div>
+      <div class="n">Next <b>218 W</b> for 3:00</div>
+    </div>
+    <div class="h work">
+      <div class="meta"><span>Over-unders 5×4</span><span>Elapsed<b class="num">23:40</b></span><span>Left<b class="num">21:20</b></span><span><b class="num">312</b> kJ</span></div>
+      <svg id="profC" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="h corner">MENU</div>
+    <div class="note"><b>C · Bare HUD.</b> No panels at all: numbers and thin lines sit straight on the film with a soft shadow, like a camera viewfinder. Hides the least of the film and feels the calmest. Risk: on a very bright scene the shadow has to do all the work (A has a backing panel).</div>
+  </section>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const stage = $('#stage');
+function fit() {
+  const s = Math.min(innerWidth / 1920, (innerHeight - 52) / 1080);
+  stage.style.transform = `scale(${s}) translate(-50%, -50%)`;
+}
+addEventListener('resize', fit); fit();
+function show(d) {
+  document.querySelectorAll('.dir').forEach((x) => x.classList.toggle('on', x.dataset.d === d));
+  document.querySelectorAll('.bar [data-d]').forEach((x) => x.classList.toggle('on', x.dataset.d === d));
+}
+document.querySelectorAll('.bar [data-d]').forEach((b) => { b.onclick = () => show(b.dataset.d); });
+addEventListener('keydown', (e) => { const d = { 1: 'A', 2: 'B', 3: 'C' }[e.key]; if (d) show(d); });
+$('#notesbtn').onclick = () => { document.body.classList.toggle('notes'); $('#notesbtn').classList.toggle('on'); };
+
+// Over-unders: warm-up, 5 x (over 1:00 @1.05, under 3:00 @0.88)... simplified blocks [minutes, fraction]
+const blocks = [[8, 0.5], [2, 0.65]];
+for (let i = 0; i < 5; i++) blocks.push([1, 1.05], [3, 0.88]);
+blocks.push([3, 0.55], [8, 0.5]);
+const zone = (f) => f < 0.6 ? 'var(--z1)' : f <= 0.75 ? 'var(--z2)' : f <= 0.9 ? 'var(--z3)' : f <= 1.05 ? 'var(--z4)' : 'var(--z5)';
+const total = blocks.reduce((a, b) => a + b[0], 0);
+const nowAt = 23.67;
+function profile(id, style) {
+  let x = 0, out = '';
+  for (const [m, f] of blocks) {
+    const w = (m / total) * 1000, h = Math.min(1, f / 1.2) * 100;
+    const past = x + w <= (nowAt / total) * 1000;
+    if (style === 'C') out += `<rect x="${x}" y="${100 - h}" width="${w}" height="3" fill="${zone(f)}" opacity="${past ? 0.45 : 1}"/><rect x="${x}" y="${100 - h}" width="${Math.max(0, w - 1)}" height="${h}" fill="${zone(f)}" opacity="${past ? 0.08 : 0.18}"/>`;
+    else out += `<rect x="${x}" y="${100 - h}" width="${Math.max(0, w - (style === 'B' ? 2 : 1.5))}" height="${h}" fill="${zone(f)}" opacity="${past ? 0.35 : 1}"/>`;
+    x += w;
+  }
+  const nx = (nowAt / total) * 1000;
+  out += `<rect x="${nx - 1.5}" y="0" width="3" height="100" fill="#fff"/>`;
+  document.getElementById(id).innerHTML = out;
+}
+profile('profA', 'A'); profile('profB', 'B'); profile('profC', 'C');
+</script>
+</body>
+</html>

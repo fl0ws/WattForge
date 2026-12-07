@@ -1,0 +1,125 @@
+/* WattForge workout editor. Same look as WattForge OS: near-black, hairlines, one accent.
+   Works with a mouse (PC) and a finger (tablet / the kiosk). */
+@font-face { font-family: Plex; font-weight: 400; src: local("IBM Plex Sans"), url(fonts/IBMPlexSans-Regular.ttf); }
+@font-face { font-family: Plex; font-weight: 500; src: local("IBM Plex Sans Medium"), url(fonts/IBMPlexSans-Medium.ttf); }
+@font-face { font-family: Plex; font-weight: 600; src: local("IBM Plex Sans SemiBold"), url(fonts/IBMPlexSans-SemiBold.ttf); }
+@font-face { font-family: PlexCond; font-weight: 600; src: local("IBM Plex Sans Condensed SemiBold"), url(fonts/IBMPlexSansCondensed-SemiBold.ttf); }
+@font-face { font-family: PlexMono; font-weight: 400; src: local("IBM Plex Mono"), url(fonts/IBMPlexMono-Regular.ttf); }
+@font-face { font-family: PlexMono; font-weight: 500; src: local("IBM Plex Mono Medium"), url(fonts/IBMPlexMono-Medium.ttf); }
+
+:root { --bg: #0b0b0c; --s1: #141416; --s2: #1c1c1f; --line: rgba(255,255,255,0.09); --line2: rgba(255,255,255,0.17);
+  --text: #edece8; --dim: #9a9993; --faint: #63625e; --accent: #ff8a1f; --red: #ff4f5e; --ok: #3ccf8e; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 15px/1.4 Plex, system-ui, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { opacity: 0.35; cursor: default; }
+.mono { font-family: PlexMono, ui-monospace, monospace; }
+.label { font: 500 11px PlexMono, monospace; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+
+.app { display: grid; grid-template-columns: 300px 1fr; grid-template-rows: 56px 1fr; height: 100%; }
+header { grid-column: 1 / 3; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+header .logo { font-weight: 600; font-size: 16px; }
+header .logo span { color: var(--accent); }
+header .sp { flex: 1; }
+header .ftp { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+header .ftp input { width: 74px; height: 34px; background: var(--s1); border: 1px solid var(--line2); border-radius: 4px; padding: 0 8px; text-align: right; font-family: PlexMono, monospace; }
+.sync { font: 500 12px PlexMono, monospace; color: var(--faint); letter-spacing: 0.06em; }
+.sync.ok { color: var(--ok); } .sync.err { color: var(--red); }
+
+/* ---------- list ---------- */
+aside { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+aside .acts { display: flex; gap: 8px; padding: 14px; border-bottom: 1px solid var(--line); }
+aside .list { overflow-y: auto; flex: 1; }
+.item { display: block; width: 100%; text-align: left; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.item.on { background: var(--s1); box-shadow: inset 3px 0 0 var(--accent); }
+.item .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .m { font: 400 12px PlexMono, monospace; color: var(--faint); margin-top: 1px; }
+.item svg { display: block; width: 100%; height: 26px; margin-top: 8px; }
+.item .tag { font: 500 10px PlexMono; letter-spacing: 0.1em; color: var(--dim); border: 1px solid var(--line2); padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+
+/* ---------- main ---------- */
+main { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 28px 40px; }
+.empty { color: var(--dim); padding: 40px 0; max-width: 560px; }
+.empty h2 { color: var(--text); font-size: 26px; font-weight: 600; margin: 0 0 6px; }
+.title { display: flex; gap: 14px; align-items: center; }
+.title input { flex: 1; min-width: 0; height: 48px; font: 600 26px Plex; background: transparent; border: 0; border-bottom: 1px solid var(--line2); padding: 0 2px; }
+.title input:focus, .field input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+.desc { width: 100%; margin-top: 10px; min-height: 40px; resize: vertical; background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; color: var(--dim); }
+
+.btn { height: 38px; padding: 0 14px; border: 1px solid var(--line2); border-radius: 4px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #140a00; }
+.btn.danger { color: var(--red); }
+.btn.sm { height: 32px; padding: 0 10px; font-size: 13px; }
+
+/* the profile */
+.chart { position: relative; margin-top: 20px; border: 1px solid var(--line); border-radius: 4px; background: var(--s1); user-select: none; touch-action: none; }
+.chart svg { display: block; width: 100%; height: 300px; }
+.chart .axis { position: absolute; left: 8px; font: 400 11px PlexMono; color: var(--faint); pointer-events: none; }
+.chart .hint { position: absolute; right: 10px; top: 8px; font: 400 12px Plex; color: var(--faint); pointer-events: none; }
+.tl { display: flex; justify-content: space-between; font: 400 11px PlexMono; color: var(--faint); margin-top: 4px; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; align-items: center; }
+.tools .sp { flex: 1; }
+
+/* inspector */
+.insp { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 18px; display: grid; grid-template-columns: auto 1fr; gap: 16px 28px; align-items: center; }
+.insp .label { padding-top: 2px; }
+.zones { display: flex; gap: 6px; flex-wrap: wrap; }
+.zones button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px 0 10px; border: 1px solid var(--line2); border-radius: 4px; font-weight: 500; }
+.zones button i { width: 14px; height: 14px; background: var(--c); }
+.zones button.on { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
+.vals { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+.field { display: flex; align-items: center; gap: 6px; }
+.field input { width: 86px; height: 40px; background: var(--bg); border: 1px solid var(--line2); border-radius: 4px; text-align: right; padding: 0 10px; font: 500 16px PlexMono, monospace; }
+.field .u { color: var(--dim); }
+.field .w { font: 400 13px PlexMono; color: var(--faint); min-width: 64px; }
+.step { width: 36px; height: 40px; border: 1px solid var(--line2); border-radius: 4px; font-size: 18px; }
+
+.totals { display: flex; gap: 28px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); align-items: baseline; flex-wrap: wrap; }
+.totals div b { font: 600 24px PlexCond; margin-right: 6px; }
+.totals div span { color: var(--dim); }
+.totals .sp { flex: 1; }
+.msg { margin-top: 12px; color: var(--dim); }
+.msg.err { color: var(--red); }
+
+/* small screens: list above the editor */
+@media (max-width: 900px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: 56px auto 1fr; }
+  header { grid-column: 1; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 34vh; }
+  main { padding: 16px; }
+  .chart svg { height: 220px; }
+  .insp { grid-template-columns: 1fr; }
+}
+
+/* dialogs */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: grid; place-items: center; z-index: 5; }
+.scrim[hidden] { display: none; }
+.dlg { width: min(520px, calc(100vw - 32px)); background: var(--s1); border: 1px solid var(--line2); border-radius: 6px; padding: 24px; }
+.dlg h3 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+.dlg p { color: var(--dim); margin: 0 0 16px; }
+.dlg input { width: 100%; height: 42px; background: var(--bg); border: 1px solid var(--line2); border-radius: 4px; padding: 0 10px; margin-bottom: 14px; }
+.dlg .two { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* accounts */
+.dlg .lab { display: block; font-size: 13px; color: var(--dim); margin: 0 0 4px; }
+.dlg .err { color: var(--red); min-height: 1.2em; margin: -4px 0 10px; }
+.dlg.wide { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+.dlg section { border-top: 1px solid var(--line); padding: 14px 0; }
+.dlg section h4 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.dlg .rowx { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.dlg .rowx .tx { flex: 1; min-width: 0; }
+.dlg .rowx small { display: block; color: var(--faint); font: 400 12px PlexMono, monospace; }
+.code { font: 600 34px PlexMono, monospace; letter-spacing: 0.12em; color: var(--accent); }
+.mono { font-family: PlexMono, monospace; }
+.linkbox { width: 100%; font: 400 12px PlexMono, monospace; }
+.group { font: 500 11px PlexMono, monospace; letter-spacing: 0.12em; color: var(--faint); padding: 14px 14px 6px; text-transform: uppercase; }
+.item .star { float: right; color: var(--faint); font-size: 15px; line-height: 1; }
+.item .star.on, .starbtn.on { color: var(--accent); }
+.item .by { color: var(--dim); }
+.share { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; white-space: nowrap; }
+.share input { accent-color: var(--accent); width: 18px; height: 18px; }
+.title h2 { margin: 0; font-size: 24px; font-weight: 600; flex: 1; min-width: 0; }
+.ro { color: var(--dim); margin: 2px 0 12px; }
+.dlg .ok { color: var(--ok); }

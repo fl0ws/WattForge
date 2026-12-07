@@ -5,120 +5,97 @@
 <title>WattForge widget</title>
 <link rel="stylesheet" href="style.css">
 <style>
-  /* No CSS transitions or hover effects here: these windows are cleared on every frame and
+  /* Bare HUD: no panels, numbers straight on the film with a shadow (style.css .hud).
+     No CSS transitions or hover effects here: these windows are cleared on every frame and
      WebKitGTK only redraws what changed, so a small animation would wipe the rest of the
-     widget. Full-widget changes (state updates, the alert pulse) are fine. */
+     widget. Full-widget changes (state updates, the alert pulse on the whole widget) are fine. */
   html, body { background: transparent; overflow: hidden; user-select: none; }
-  .w { position: absolute; left: 0; top: 0; display: inline-block; background: var(--glass);
-    border: 1px solid var(--line); border-radius: 20px; cursor: grab; touch-action: none; }
-  .w.dragging { cursor: grabbing; border-color: rgba(255, 255, 255, 0.35); }
+  /* The padding leaves room for the shadows (the window ends where the widget ends). */
+  .w { position: absolute; left: 0; top: 0; display: inline-block; padding: 20px 26px; cursor: grab; touch-action: none;
+    }
+  .w.dragging { cursor: grabbing; outline: 1px dashed rgba(255, 255, 255, 0.55); outline-offset: -6px; }
+  b { font-weight: inherit; }
 
   /* power */
-  .power { display: grid; grid-template-columns: auto 1px auto; gap: 0 20px; padding: 16px 20px 16px 22px; }
-  .divider { background: var(--line); }
-  .pw-row { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
-  .pw { font-size: 76px; font-weight: 700; line-height: 0.95; min-width: 3ch; text-align: right; }
-  .pw-unit { font-size: 22px; font-weight: 600; color: var(--dim); }
-  .gauge { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.10); margin: 12px 0 10px; }
-  .gauge .fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
-  .gauge .band { position: absolute; top: -3px; bottom: -3px; border-radius: 3px; border: 1.5px solid rgba(255, 255, 255, 0.85); }
-  .target { display: flex; align-items: center; gap: 10px; }
-  .target .t { font-size: 15px; color: var(--dim); white-space: nowrap; }
-  .target .t b { color: var(--text); font-size: 18px; font-weight: 700; }
-  .adj { width: 40px; height: 40px; border-radius: 12px; border: 0; background: rgba(255, 255, 255, 0.10);
-    color: var(--text); font: 600 22px/1 system-ui; cursor: pointer; display: grid; place-items: center; }
-  .adj:active { background: rgba(255, 255, 255, 0.28); transform: scale(0.96); }
-  .pct { font-size: 12px; font-weight: 600; color: var(--faint); min-width: 4ch; }
-  .side { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
-  .metric { display: grid; grid-template-columns: 22px auto; align-items: center; column-gap: 10px; }
-  .metric svg { width: 22px; height: 22px; grid-row: span 2; }
-  .metric .v { font-size: 30px; font-weight: 700; line-height: 1; min-width: 3ch; }
-  .metric .u { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; color: var(--faint); }
+  .pw-row { display: flex; align-items: baseline; margin-top: 4px; }
+  .pw { font: 600 116px/0.8 PlexCond, sans-serif; min-width: 2.3ch; }
+  .pw-unit { font: 500 26px Plex; margin-left: 8px; color: rgba(255, 255, 255, 0.85); }
+  .gauge { position: relative; height: 5px; width: 330px; background: rgba(255, 255, 255, 0.28); margin: 16px 0 12px; box-shadow: var(--shbox); }
+  .gauge .fill { position: absolute; inset: 0 auto 0 0; }
+  .gauge .band { position: absolute; top: -7px; bottom: -7px; border-left: 2px solid #fff; border-right: 2px solid #fff; box-shadow: var(--shbox); }
+  .target { display: flex; align-items: center; gap: 8px; font: 500 20px Plex; white-space: nowrap; }
+  .target b { font: 600 28px PlexCond; }
+  .target .pct { font: 500 13px PlexMono; letter-spacing: 0.08em; color: rgba(255, 255, 255, 0.8); min-width: 4ch; }
+  .adj { width: 42px; height: 38px; border: 1.5px solid rgba(255, 255, 255, 0.8); border-radius: 3px; background: transparent;
+    color: #fff; font: 500 24px/1 Plex; cursor: pointer; display: grid; place-items: center; box-shadow: var(--shbox); }
+  .adj:active { background: rgba(255, 255, 255, 0.3); }
+  .adj.first { margin-left: 6px; }
+  .vit { display: flex; gap: 30px; margin-top: 14px; }
+  .vit b { font: 600 40px/1 PlexCond; display: inline-block; min-width: 1.9ch; text-align: right; }
+  .vit i { font: 500 13px PlexMono; font-style: normal; letter-spacing: 0.12em; margin-left: 6px; color: rgba(255, 255, 255, 0.8); }
 
-  /* step */
-  .step { display: flex; align-items: center; gap: 18px; padding: 16px 22px 16px 16px; }
-  .ring { position: relative; width: 112px; height: 112px; flex: none; }
-  .ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
-  .ring .track { stroke: rgba(255, 255, 255, 0.10); }
-  .ring .prog { stroke-linecap: round; }
-  .ring .cd { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
-  .ring .cd .t { font-size: 30px; font-weight: 700; line-height: 1; }
-  .ring .cd .s { font-size: 10px; font-weight: 600; letter-spacing: 0.12em; color: var(--faint); margin-top: 4px; }
-  .steps { display: flex; flex-direction: column; gap: 10px; width: 230px; }
-  .chip { display: flex; align-items: center; gap: 10px; }
-  .dot { width: 12px; height: 12px; border-radius: 4px; flex: none; }
-  .chip .main { font-size: 24px; font-weight: 700; line-height: 1; white-space: nowrap; }
-  .chip .sub { font-size: 13px; color: var(--dim); margin-left: auto; padding-left: 12px; }
-  .chip.next .main { font-size: 17px; font-weight: 600; color: var(--dim); }
-  .chip.next .dot { width: 10px; height: 10px; opacity: 0.85; }
-  .count { font-size: 12px; color: var(--faint); }
-  .badge { align-self: flex-start; font-size: 11px; font-weight: 800; letter-spacing: 0.14em;
-    color: #111; background: #fff; border-radius: 6px; padding: 3px 8px; }
+  /* step (right-aligned: it usually sits on the right) */
+  .step { text-align: right; width: 330px; box-sizing: content-box; }
+  .step .top { display: flex; justify-content: flex-end; align-items: center; gap: 10px; min-height: 20px; }
+  .badge { font: 600 12px PlexMono; letter-spacing: 0.14em; color: #000; background: #fff; padding: 2px 7px; text-shadow: none; -webkit-text-stroke: 0; box-shadow: var(--shbox); }
   .badge.done { background: var(--z3); }
-  .step.alert { border-color: var(--alert); box-shadow: inset 0 0 0 2px var(--alert); animation: pulse 1s ease-in-out infinite; }
-  @keyframes pulse { 50% { box-shadow: inset 0 0 0 5px var(--alert); } }
+  .cd { font: 600 92px/0.8 PlexCond, sans-serif; margin-top: 8px; white-space: nowrap; }
+  .cd small { font: 500 24px Plex; margin-left: 6px; color: rgba(255, 255, 255, 0.85); }
+  .sbar { height: 5px; margin: 14px 0 10px auto; background: rgba(255, 255, 255, 0.28); box-shadow: var(--shbox); display: flex; justify-content: flex-end; }
+  .sbar i { display: block; height: 100%; }
+  .now { font: 500 22px Plex; white-space: nowrap; }
+  .now b { font-weight: 600; }
+  .now span, .next span { color: rgba(255, 255, 255, 0.85); }
+  .next { font: 500 18px Plex; margin-top: 3px; white-space: nowrap; color: rgba(255, 255, 255, 0.9); }
+  .next b { font-weight: 600; }
+  .step.alert { animation: pulse 1s ease-in-out infinite; }
+  .step.alert .cd { color: var(--alert); }
+  @keyframes pulse { 50% { filter: drop-shadow(0 0 10px var(--alert)); } }
 
   /* workout */
-  .workout { padding: 14px 20px 12px; width: 900px; }
-  .wk-head { display: flex; align-items: baseline; gap: 18px; margin-bottom: 10px; }
-  .wk-name { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .wk-stat { font-size: 13px; color: var(--dim); white-space: nowrap; }
-  .wk-stat b { color: var(--text); font-size: 16px; font-weight: 700; }
+  .workout { width: 900px; box-sizing: content-box; }
+  .wk-head { display: flex; align-items: baseline; gap: 24px; margin-bottom: 8px; font: 500 17px Plex; white-space: nowrap; }
+  .wk-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .wk-stat { color: rgba(255, 255, 255, 0.85); }
+  .wk-stat b { color: #fff; font: 600 22px PlexCond; margin-left: 6px; }
+  .wk-stat b.pre { margin: 0 4px 0 0; }
   .grow { flex: 1; }
-  .profile { display: block; width: 100%; height: 92px; }
-  .ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--faint); margin-top: 4px; }
+  /* No CSS filter here: a drop-shadow on the profile cost ~7 % of a Pi core (it is redrawn every
+     second). overlay.js draws a dark edge under the shapes instead. */
+  .profile { display: block; width: 100%; height: 72px; }
+  .ticks { display: flex; justify-content: space-between; font: 500 11px PlexMono; color: rgba(255, 255, 255, 0.75); margin-top: 4px; }
 </style>
 </head>
-<body>
+<body class="hud">
 
-<div class="w power" id="power" hidden>
-  <div>
-    <div class="cap">Power</div>
-    <div class="pw-row"><span class="pw num" id="pw">0</span><span class="pw-unit">W</span></div>
-    <div class="gauge"><div class="fill" id="gfill"></div><div class="band" id="gband"></div></div>
-    <div class="target">
-      <button class="adj" data-adj="-1" aria-label="Easier">&minus;</button>
-      <span class="t">Target <b class="num" id="tgt">0</b> W</span>
-      <button class="adj" data-adj="1" aria-label="Harder">+</button>
-      <span class="pct num" id="pct"></span>
-    </div>
+<div class="w power ink" id="power" hidden>
+  <div class="lbl">Power</div>
+  <div class="pw-row"><span class="pw num" id="pw">0</span><span class="pw-unit">W</span></div>
+  <div class="gauge"><div class="fill" id="gfill"></div><div class="band" id="gband"></div></div>
+  <div class="target">
+    <span>Target <b class="num" id="tgt">0</b> W</span>
+    <span class="pct num" id="pct"></span>
+    <button class="adj first" data-adj="-1" aria-label="Easier">&minus;</button>
+    <button class="adj" data-adj="1" aria-label="Harder">+</button>
   </div>
-  <div class="divider"></div>
-  <div class="side">
-    <div class="metric">
-      <svg viewBox="0 0 24 24" fill="none" stroke="var(--z2)" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5"/><path d="M12 12 L16.5 8"/><circle cx="12" cy="12" r="1.6" fill="var(--z2)"/></svg>
-      <span class="v num" id="cad">0</span><span class="u">RPM</span>
-    </div>
-    <div class="metric">
-      <svg viewBox="0 0 24 24" fill="var(--hr)" aria-hidden="true">
-        <path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>
-      <span class="v num" id="hr">0</span><span class="u">BPM</span>
-    </div>
-  </div>
+  <div class="vit"><span><b class="num" id="cad">0</b><i>RPM</i></span><span><b class="num" id="hr">0</b><i>BPM</i></span></div>
 </div>
 
-<div class="w step" id="step" hidden>
-  <div class="ring">
-    <svg viewBox="0 0 112 112"><circle class="track" cx="56" cy="56" r="48" fill="none" stroke-width="9"/>
-      <circle class="prog" id="ring" cx="56" cy="56" r="48" fill="none" stroke-width="9" stroke-dasharray="301.6"/></svg>
-    <div class="cd"><div class="t num" id="cd">0:00</div><div class="s" id="cds">LEFT</div></div>
-  </div>
-  <div class="steps">
-    <span class="badge" id="badge" hidden></span>
-    <div class="chip"><span class="dot" id="nowdot"></span><span class="main num" id="now">-</span><span class="sub num" id="nowsub"></span></div>
-    <div class="chip next"><span class="dot" id="nextdot"></span><span class="main num" id="next">-</span><span class="sub num" id="nextsub"></span></div>
-    <div class="count num" id="count"></div>
-  </div>
+<div class="w step ink" id="step" hidden>
+  <div class="top"><span class="badge" id="badge" hidden></span><span class="lbl num" id="count"></span></div>
+  <div class="cd num"><span id="cd">0:00</span><small id="cds"></small></div>
+  <div class="sbar"><i id="ring"></i></div>
+  <div class="now"><b class="num" id="now">-</b> <span class="num" id="nowsub"></span></div>
+  <div class="next"><span id="nextl">Next</span> <b class="num" id="next"></b> <span class="num" id="nextsub"></span></div>
 </div>
 
-<div class="w workout" id="workout" hidden>
+<div class="w workout ink" id="workout" hidden>
   <div class="wk-head">
     <span class="wk-name" id="wkname"></span>
     <span class="grow"></span>
-    <span class="wk-stat">Elapsed <b class="num" id="el">0:00</b></span>
-    <span class="wk-stat" id="remwrap">Remaining <b class="num" id="rem">0:00</b></span>
-    <span class="wk-stat"><b class="num" id="kj">0</b> kJ</span>
+    <span class="wk-stat">Elapsed<b class="num" id="el">0:00</b></span>
+    <span class="wk-stat" id="remwrap">Left<b class="num" id="rem">0:00</b></span>
+    <span class="wk-stat"><b class="num pre" id="kj">0</b>kJ</span>
   </div>
   <svg class="profile" id="profile" preserveAspectRatio="none" aria-label="Workout profile"></svg>
   <div class="ticks num" id="ticks"></div>

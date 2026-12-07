@@ -1,0 +1,5 @@
+**/target
+app/out
+.git
+server/data
+editor/fonts

@@ -5,15 +5,18 @@ mod config;
 mod engine;
 mod fit;
 mod gear;
+mod library;
 mod overlay;
 mod recorder;
 mod strava;
 mod trainer;
+mod ble;
 mod workout;
 
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -33,6 +36,8 @@ struct AppState {
     config: Mutex<Config>,
     config_path: PathBuf,
     rides_dir: PathBuf,
+    /// App data dir (synced workouts live here).
+    data_dir: PathBuf,
     gear: Mutex<Gear>,
     recorder: Mutex<Option<Recorder>>,
     view: Mutex<View>,
@@ -139,6 +144,9 @@ fn open_panel(app: &AppHandle, view: Option<&str>) {
     overlay::show(app, overlay::PANEL, view.is_some());
     emit_view(app);
     emit_gear(app);
+    if matches!(view, Some("start" | "workouts")) {
+        sync_workouts(app, true);
+    }
 }
 
 // ---------- commands: panel ----------
@@ -151,9 +159,13 @@ fn default_free_watts(ftp: f64) -> f64 {
 #[tauri::command]
 fn panel_data(st: State<AppState>) -> Value {
     let c = st.config.lock().unwrap();
-    let workouts: Vec<Value> = workout::builtins()
+    let mine = library::load(&st.data_dir);
+    let favs = library::favs(&st.data_dir);
+    let workouts: Vec<Value> = mine
         .iter()
-        .map(|w| {
+        .map(|w| (w, true))
+        .chain(workout::builtins().iter().filter(|b| !mine.iter().any(|m| m.id == b.id)).map(|w| (w, false)).collect::<Vec<_>>())
+        .map(|(w, own)| {
             let steps = w.steps();
             json!({
                 "id": w.id,
@@ -161,6 +173,8 @@ fn panel_data(st: State<AppState>) -> Value {
                 "total": steps.iter().map(|s| s.dur).sum::<f64>(),
                 "steps": steps,
                 "difficulty": c.difficulty.get(&w.id).copied().unwrap_or(1.0),
+                "own": own,
+                "fav": own && favs.contains(&w.id),
             })
         })
         .collect();
@@ -175,8 +189,10 @@ fn panel_data(st: State<AppState>) -> Value {
         "setupDone": c.setup_done,
         "full": c.full,
         "peek": c.peek,
+        "strongShadow": c.strong_shadow,
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
+        "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
     })
 }
 
@@ -234,7 +250,7 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
             }
             "workout" => {
                 let id = id.ok_or("missing workout id")?;
-                let w = workout::builtins().into_iter().find(|w| w.id == id).ok_or("unknown workout")?;
+                let w = find_workout(&st.data_dir, &id).ok_or("unknown workout")?;
                 let diff = c.difficulty.get(&id).copied().unwrap_or(1.0);
                 e.start_workout(w, diff);
                 c.last = Some(format!("workout:{id}"));
@@ -275,7 +291,8 @@ fn finish_recording(app: &AppHandle) -> Option<Ride> {
     }
 }
 
-/// Finish button: stop, save, show the summary (and send it to Strava if that's on).
+/// Finish button: stop, save on this device, show the summary. Nothing leaves the device until
+/// the rider taps Save (their server account) or Send to Strava there; Discard puts it aside.
 #[tauri::command]
 fn finish(app: AppHandle, st: State<AppState>) {
     st.engine.lock().unwrap().stop();
@@ -285,13 +302,6 @@ fn finish(app: AppHandle, st: State<AppState>) {
     match ride {
         Some(r) => {
             st.view.lock().unwrap().summary = Some(r.id.clone());
-            let auto = {
-                let c = st.config.lock().unwrap();
-                c.strava.connected() && c.strava.auto_upload
-            };
-            if auto {
-                send_to_strava(&app, &r.id);
-            }
             emit_rides(&app);
             open_panel(&app, Some("summary"));
         }
@@ -314,7 +324,15 @@ fn adjust(app: AppHandle, st: State<AppState>, presses: i32) {
 }
 
 #[tauri::command]
-fn set_settings(app: AppHandle, st: State<AppState>, ftp: Option<f64>, auto_pause: Option<f64>, peek: Option<bool>, auto_upload: Option<bool>) {
+fn set_settings(
+    app: AppHandle,
+    st: State<AppState>,
+    ftp: Option<f64>,
+    auto_pause: Option<f64>,
+    peek: Option<bool>,
+    auto_upload: Option<bool>,
+    strong_shadow: Option<bool>,
+) {
     {
         let mut c = st.config.lock().unwrap();
         if let Some(f) = ftp {
@@ -329,6 +347,10 @@ fn set_settings(app: AppHandle, st: State<AppState>, ftp: Option<f64>, auto_paus
         if let Some(u) = auto_upload {
             c.strava.auto_upload = u;
         }
+        if let Some(v) = strong_shadow {
+            c.strong_shadow = v;
+            let _ = app.emit("look", json!({ "strongShadow": v }));
+        }
         let mut e = st.engine.lock().unwrap();
         e.auto_pause_s = c.auto_pause_s;
         if e.mode() == Mode::Idle {
@@ -337,6 +359,13 @@ fn set_settings(app: AppHandle, st: State<AppState>, ftp: Option<f64>, auto_paus
         save_config(&st, &c);
     }
     sync_widgets(&app, true);
+}
+
+/// How the widgets look (they ask at load; changes come as the "look" event).
+#[tauri::command]
+fn look(st: State<AppState>) -> Value {
+    // Dev/test: WF_LOOK="a b" adds classes to the widget pages (style variants for benchmarks).
+    json!({ "strongShadow": st.config.lock().unwrap().strong_shadow, "dev": std::env::var("WF_LOOK").unwrap_or_default() })
 }
 
 /// First start is done: from now on the bike button opens the start panel.
@@ -450,6 +479,71 @@ fn strava_upload(app: AppHandle, id: String) {
     send_to_strava(&app, &id);
 }
 
+/// Send a ride to the rider's account on their WattForge server, in the background; the ride's
+/// .json keeps the state like Strava's.
+fn send_to_server(app: &AppHandle, id: &str) {
+    let st = app.state::<AppState>();
+    let dir = st.rides_dir.clone();
+    let Some(mut ride) = recorder::load(&dir, id) else { return };
+    if ride.server.status == "uploading" {
+        return;
+    }
+    ride.server = recorder::Upload { status: "uploading".into(), ..Default::default() };
+    let _ = recorder::save(&dir, &ride);
+    emit_rides(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = app.state::<AppState>();
+        let server = st.config.lock().unwrap().workout_server.clone();
+        let meta = serde_json::to_value(&ride).unwrap_or_default();
+        let start = chrono_free_iso(ride.start);
+        let mut meta = meta;
+        meta["start"] = json!(start);
+        ride.server = match library::upload_ride(&server, &ride.id, &meta, &recorder::fit_path(&dir, &ride.id)) {
+            Ok(()) => recorder::Upload { status: "done".into(), ..Default::default() },
+            Err(e) => recorder::Upload { status: "error".into(), activity_id: None, error: Some(e) },
+        };
+        let _ = recorder::save(&dir, &ride);
+        emit_rides(&app);
+    });
+}
+
+/// Unix seconds -> "2026-12-07T10:15:00Z" (for the website).
+fn chrono_free_iso(t: i64) -> String {
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+#[tauri::command]
+fn server_upload(app: AppHandle, id: String) {
+    send_to_server(&app, &id);
+}
+
+/// Summary -> Discard: the ride leaves the lists (its files go to `rides/.discarded/`).
+#[tauri::command]
+fn ride_discard(app: AppHandle, st: State<AppState>, id: String) -> Result<(), String> {
+    recorder::discard(&st.rides_dir, &id).map_err(|e| e.to_string())?;
+    emit_rides(&app);
+    open_panel(&app, None);
+    Ok(())
+}
+
+/// The summary's power graph.
+#[tauri::command]
+fn ride_trace(st: State<AppState>, id: String) -> Vec<Option<u16>> {
+    recorder::power_trace(&st.rides_dir, &id, 120)
+}
+
 struct StravaStore(AppHandle);
 
 impl strava::Store for StravaStore {
@@ -472,6 +566,88 @@ impl strava::Store for StravaStore {
 fn strava_connect(app: AppHandle) -> Result<(), String> {
     let url = strava::connect(StravaStore(app.clone())).map_err(|e| e.to_string())?;
     open_external(&url)
+}
+
+// ---------- the rider's workout server (editor/ + server/) ----------
+
+/// A workout by id: the rider's own (from the server) first, then the built-ins.
+fn find_workout(data_dir: &std::path::Path, id: &str) -> Option<workout::Workout> {
+    library::load(data_dir).into_iter().chain(workout::builtins()).find(|w| w.id == id)
+}
+
+/// Fetch the workouts in the background (if a server is set). `quiet`: skip if synced < 1 min ago.
+fn sync_workouts(app: &AppHandle, quiet: bool) {
+    let st = app.state::<AppState>();
+    let server = st.config.lock().unwrap().workout_server.clone();
+    if server.url.is_empty() || (quiet && now_unix() - server.synced_at < 60) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = app.state::<AppState>();
+        let result = library::sync(&st.data_dir, &server);
+        {
+            let mut c = st.config.lock().unwrap();
+            if c.workout_server.url != server.url {
+                return; // changed meanwhile
+            }
+            match &result {
+                Ok(n) => {
+                    c.workout_server.count = *n;
+                    c.workout_server.synced_at = now_unix();
+                    c.workout_server.error.clear();
+                }
+                Err(e) => c.workout_server.error = e.clone(),
+            }
+            save_config(&st, &c);
+        }
+        if let Err(e) = &result {
+            eprintln!("[wattforge] workout sync: {e}");
+        }
+        let _ = app.emit("workouts", ());
+    });
+}
+
+struct ServerStore(AppHandle);
+
+impl library::Store for ServerStore {
+    fn load(&self) -> config::WorkoutServer {
+        self.0.state::<AppState>().config.lock().unwrap().workout_server.clone()
+    }
+    fn connected(&self, mut s: config::WorkoutServer, count: usize) {
+        let st = self.0.state::<AppState>();
+        let mut c = st.config.lock().unwrap();
+        s.count = count;
+        s.synced_at = now_unix();
+        s.error.clear();
+        c.workout_server = s;
+        save_config(&st, &c);
+    }
+    fn done(&self, result: Result<usize, String>) {
+        let _ = self.0.emit("server", json!({ "ok": result.is_ok(), "count": result.as_ref().ok(), "error": result.as_ref().err() }));
+        let _ = self.0.emit("workouts", ());
+    }
+}
+
+/// Connect the rider's account: opens a page in the browser to type the pairing code.
+#[tauri::command]
+fn server_connect(app: AppHandle, st: State<AppState>) -> Result<(), String> {
+    let url = library::connect(ServerStore(app.clone()), st.data_dir.clone(), library::server_url()).map_err(|e| e.to_string())?;
+    open_external(&url)
+}
+
+#[tauri::command]
+fn server_disconnect(st: State<AppState>) {
+    let mut c = st.config.lock().unwrap();
+    c.workout_server = config::WorkoutServer::default();
+    save_config(&st, &c);
+    library::clear(&st.data_dir);
+}
+
+/// Fetch now (Settings "Sync now"; the start/workouts views ask quietly).
+#[tauri::command]
+fn server_sync(app: AppHandle, quiet: Option<bool>) {
+    sync_workouts(&app, quiet.unwrap_or(false));
 }
 
 /// Forget the tokens (the API key stays, so connecting again is one click).
@@ -741,34 +917,62 @@ fn tick(app: &AppHandle, dt: f64) {
     if riding {
         sync_widgets(app, true);
     }
-    let _ = app.emit("ride", snap);
-    overlay::redraw_all(app);
+    // The screen gets a new state UI_HZ times a second (the engine and recorder still tick at 4 Hz):
+    // every update repaints whole widget windows, the biggest CPU cost on the Pi. Changes that
+    // matter right away (pause, step, target, links, mode) go out at once.
+    static N: AtomicU32 = AtomicU32::new(0);
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let key = format!("{:?}|{:?}|{}|{}|{}|{}|{}", snap.mode, snap.pause, snap.step_index, snap.step_target.round(), snap.finished, snap.trainer_ok, snap.hr_ok);
+    let changed = *LAST.lock().unwrap() != key;
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    if changed || n % ui_every() == 0 {
+        *LAST.lock().unwrap() = key;
+        let _ = app.emit("ride", snap);
+        overlay::redraw_all(app);
+    }
+}
+
+/// Engine ticks per screen update. `WF_UI_HZ` = screen updates a second (1, 2 or 4; default 2).
+fn ui_every() -> u32 {
+    static EVERY: OnceLock<u32> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let hz: u32 = std::env::var("WF_UI_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        4 / hz.clamp(1, 4)
+    })
 }
 
 /// Rides cut off by a crash get finished; uploads that didn't get through are tried again.
 fn startup_housekeeping(app: &AppHandle) {
     let st = app.state::<AppState>();
-    let recovered = recorder::recover(&st.rides_dir);
-    let (connected, auto) = {
+    sync_workouts(app, false);
+    recorder::recover(&st.rides_dir);
+    let (strava, server) = {
         let c = st.config.lock().unwrap();
-        (c.strava.connected(), c.strava.auto_upload)
+        (c.strava.connected(), !c.workout_server.key.is_empty())
     };
-    if !connected {
-        return;
-    }
+    // Uploads the rider asked for that didn't get through (app closed, offline) go again.
+    let again = |u: &recorder::Upload| {
+        u.status == "uploading" || (u.status == "error" && u.error.as_deref().is_some_and(|e| e.starts_with("can't reach")))
+    };
     let week_ago = now_unix() - 7 * 86_400;
-    for r in recorder::list(&st.rides_dir) {
-        let stuck = r.strava.status == "uploading";
-        let offline = r.strava.status == "error" && r.strava.error.as_deref().is_some_and(|e| e.starts_with("can't reach"));
-        let new_recovered = auto && r.strava.status.is_empty() && recovered.iter().any(|x| x.id == r.id);
-        if r.start > week_ago && (stuck || offline || new_recovered) {
-            if stuck {
-                // An upload cut off by closing the app: clear it so it can go again.
-                let mut r2 = r.clone();
-                r2.strava.status = String::new();
-                let _ = recorder::save(&st.rides_dir, &r2);
-            }
+    for r in recorder::list(&st.rides_dir).into_iter().filter(|r| r.start > week_ago) {
+        let (s, v) = (strava && again(&r.strava), server && again(&r.server));
+        if !s && !v {
+            continue;
+        }
+        let mut r2 = r.clone();
+        if s {
+            r2.strava.status = String::new();
+        }
+        if v {
+            r2.server.status = String::new();
+        }
+        let _ = recorder::save(&st.rides_dir, &r2);
+        if s {
             send_to_strava(app, &r.id);
+        }
+        if v {
+            send_to_server(app, &r.id);
         }
     }
 }
@@ -797,23 +1001,25 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            panel_data, panel, bike, start, finish, toggle_pause, adjust, set_settings, setup_done, sim_pedal, quit,
+            panel_data, panel, bike, start, finish, toggle_pause, adjust, set_settings, look, setup_done, sim_pedal, quit,
             gear, gear_choose, gear_retry, gear_cadence, sim_drop,
-            ride, strava_upload, strava_connect, strava_disconnect, open_activity, open_rides_folder,
+            ride, strava_upload, server_upload, ride_discard, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
-            let rides_dir = app.path().app_data_dir()?.join("rides");
+            let data_dir = app.path().app_data_dir()?;
+            let rides_dir = data_dir.join("rides");
             let cfg = config::load(&config_path);
-            let engine = Engine::new(Box::new(trainer::SimTrainer::new()), cfg.ftp, cfg.auto_pause_s);
             let gear = Gear::new(&cfg.gear);
+            let engine = Engine::new(gear.trainer(), cfg.ftp, cfg.auto_pause_s);
             let setup = !cfg.setup_done;
             app.manage(AppState {
                 engine: Mutex::new(engine),
                 config: Mutex::new(cfg),
                 config_path,
                 rides_dir,
+                data_dir,
                 gear: Mutex::new(gear),
                 recorder: Mutex::new(None),
                 view: Mutex::new(View::default()),
@@ -879,4 +1085,14 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running WattForge");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn iso_dates() {
+        assert_eq!(super::chrono_free_iso(1_796_582_525), "2026-12-06T18:42:05Z");
+        assert_eq!(super::chrono_free_iso(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(super::chrono_free_iso(0), "1970-01-01T00:00:00Z");
+    }
 }

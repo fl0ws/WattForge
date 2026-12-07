@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WattForge OS</title>
+<link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+
+<section id="home">
+  <div class="top">
+    <div class="clock" id="clock">--:--</div>
+    <div class="date" id="date"></div>
+    <div class="right">
+      <button class="tbtn" id="hsbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="1.5"/><rect x="16" y="14" width="5" height="7" rx="1.5"/></svg><span id="hsname">Speakers</span></button>
+      <button class="tbtn icon" id="setbtn" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+      <button class="tbtn icon" id="pwrbtn" aria-label="Power off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
+    </div>
+  </div>
+  <div class="cont" id="cont" hidden>
+    <div class="bar"></div>
+    <div class="tx"><b id="cont-n"></b><span id="cont-t"></span></div>
+    <button class="go" id="cont-go"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Continue</button>
+    <button class="x" id="cont-x" aria-label="Close it"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="grid" id="grid"></div>
+</section>
+
+<section id="settings" hidden>
+  <div class="nav">
+    <button class="back" id="setback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>Home</button>
+    <button class="item" data-page="services">Streaming</button>
+    <button class="item" data-page="headset">Headset</button>
+    <button class="item" data-page="screen">Screen &amp; sound</button>
+    <button class="item" data-page="about">About</button>
+  </div>
+  <div class="pane" id="pane"></div>
+</section>
+
+<div class="scrim" id="sh-add" hidden>
+  <div class="sheet high">
+    <h2>Add a site</h2>
+    <div class="lead">Any streaming service or web page. It gets a tile on the home screen.</div>
+    <div class="field"><label for="addurl">Web address</label><input id="addurl" autocomplete="off" spellcheck="false" placeholder="https://"></div>
+    <div class="field"><label for="addname">Name on the tile</label><input id="addname" autocomplete="off"><div class="hint" id="namehint"></div></div>
+    <div class="swatches" id="swatches"></div>
+    <div class="two"><button class="act" data-close>Cancel</button><button class="act primary" id="addyes">Add tile</button></div>
+  </div>
+</div>
+
+<div class="scrim" id="sh-power" hidden>
+  <div class="sheet">
+    <h2>Turn off?</h2>
+    <div class="lead">Shuts the computer down. Wait until the screen goes dark before you unplug it.</div>
+    <div class="two"><button class="act" data-close>Cancel</button><button class="act primary" id="pwryes">Turn off</button></div>
+  </div>
+</div>
+
+<script src="launcher.js"></script>
+</body>
+</html>

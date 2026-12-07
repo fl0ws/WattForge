@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WattForge · Workouts</title>
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">Watt<span>Forge</span> · Workouts</div>
+    <div class="sp"></div>
+    <label class="ftp">Your base watts <input id="ftp" type="number" min="50" max="600" step="5" inputmode="numeric"> W</label>
+    <span class="sync" id="sync"></span>
+    <button class="btn sm" id="me" hidden></button>
+  </header>
+  <aside>
+    <div class="acts">
+      <button class="btn primary" id="new">+ New</button>
+      <button class="btn" id="import">Import file…</button>
+      <input type="file" id="file" accept=".zwo,.erg,.mrc" multiple hidden>
+    </div>
+    <div class="list" id="list"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<div class="scrim" id="authdlg" hidden>
+  <form class="dlg" id="authform" autocomplete="on">
+    <h3 id="authtitle">Sign in</h3>
+    <p id="authtext">Your workouts and rides live in your own account on this server.</p>
+    <label class="lab" for="aname">Name</label>
+    <input id="aname" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label class="lab" for="apw">Password</label>
+    <input id="apw" name="password" type="password" autocomplete="current-password" required>
+    <div id="apw2wrap" hidden><label class="lab" for="apw2">Password again</label><input id="apw2" type="password" autocomplete="new-password"></div>
+    <p class="err" id="autherr"></p>
+    <div class="two"><button type="button" class="btn" id="authoff">Work offline</button><button class="btn primary" id="authok">Sign in</button></div>
+  </form>
+</div>
+
+<div class="scrim" id="acctdlg" hidden>
+  <div class="dlg wide" id="acct"></div>
+</div>
+
+<script type="module" src="editor.js"></script>
+</body>
+</html>

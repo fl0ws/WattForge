@@ -18,3 +18,7 @@ spikes/overlay/out/
 
 # App test output
 app/out/
+
+# Server data (workouts) when run from the repo
+server/data/
+design/hud-check.html

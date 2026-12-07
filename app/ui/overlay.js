@@ -92,14 +92,14 @@ function renderPower(s) {
   const p = Math.max(0, Math.round(s.power)), goal = s.stepTarget;
   txt('pw', s.trainerOk ? p : '--');
   const off = goal > 0 ? Math.abs(p - goal) / goal : 0;
-  sty('pw', 'color', s.pause === 'none' && off > 0.12 ? (p < goal ? 'var(--z2)' : 'var(--z5)') : 'var(--text)');
+  sty('pw', 'color', s.pause === 'none' && off > 0.12 ? (p < goal ? 'var(--z2)' : 'var(--z5)') : '#fff');
   const scale = Math.max(goal * 1.5, 1);
   sty('gfill', 'width', `${Math.min(100, p / scale * 100).toFixed(1)}%`);
   sty('gfill', 'background', zc(p / s.ftp));
   const lo = goal * 0.95 / scale * 100, hi = goal * 1.05 / scale * 100;
   sty('gband', 'left', `${lo.toFixed(1)}%`); sty('gband', 'width', `${(hi - lo).toFixed(1)}%`);
   txt('tgt', Math.round(goal));
-  txt('pct', s.mode === 'workout' ? `${Math.round(s.diff * 100)}%` : '');
+  txt('pct', s.mode === 'workout' ? `${Math.round(s.diff * 100)} %` : '');
   txt('cad', s.trainerOk ? Math.round(s.cadence) : '--');
   txt('hr', s.hrOk ? Math.round(s.hr) : '--');
 }
@@ -115,42 +115,44 @@ function renderStep(s) {
   if (!st) return;
   const level = s.stepTarget / s.ftp;
   const col = zc(level);
-  sty('ring', 'stroke', col);
-  sty('nowdot', 'background', col);
+  sty('ring', 'background', col);
+  sty('now', 'color', col);
 
   if (s.mode === 'free') {
-    sty('ring', 'strokeDashoffset', 0);
+    sty('ring', 'width', '100%');
+    txt('count', `Free ride · ${mmss(s.t)}`);
     txt('cd', Math.round(s.stepTarget));
-    txt('cds', 'WATTS');
-    txt('now', 'Free ride');
-    txt('nowsub', mmss(s.t));
-    txt('next', '± 5 W per press');
+    txt('cds', 'W');
+    txt('now', '± 5 W');
+    txt('nowsub', 'per press');
+    txt('nextl', 'Hold for');
+    txt('next', '± 25 W');
+    sty('next', 'color', '#fff');
     txt('nextsub', '');
-    sty('nextdot', 'background', 'transparent');
-    txt('count', 'Hold for ± 25 W');
     if (!same('el#alert', false)) el.classList.remove('alert');
     return;
   }
   const left = s.finished ? 0 : st.t0 + st.dur - s.t;
-  // The ring moves in whole-degree steps: smaller steps are invisible but still cost a repaint.
-  sty('ring', 'strokeDashoffset', (301.6 * Math.round(360 * (1 - left / st.dur)) / 360).toFixed(1));
+  // The bar shrinks in 0.5 % steps: smaller steps are invisible but still cost a repaint.
+  sty('ring', 'width', `${(Math.round(200 * left / st.dur) / 2).toFixed(1)}%`);
   txt('cd', mmss(left));
-  txt('cds', 'LEFT');
+  txt('cds', '');
   txt('now', stepWatts(st, s));
-  txt('nowsub', mmss(st.dur));
+  txt('nowsub', `for ${mmss(st.dur)}`);
   if (nb) {
-    sty('nextdot', 'background', zc(nb.from * s.diff));
-    txt('next', `Next  ${stepWatts(nb, s)}`);
-    txt('nextsub', mmss(nb.dur));
+    txt('nextl', 'Next');
+    sty('next', 'color', zc(nb.from * s.diff));
+    txt('next', stepWatts(nb, s));
+    txt('nextsub', `for ${mmss(nb.dur)}`);
   } else {
-    sty('nextdot', 'background', 'transparent');
-    txt('next', s.finished ? 'Workout complete' : 'Last step');
+    txt('nextl', s.finished ? 'Workout complete' : 'Last step');
+    txt('next', '');
     txt('nextsub', '');
   }
   txt('count', `Step ${s.stepIndex + 1} of ${s.steps.length}`);
   const alert = !!(nb && left <= 5 && s.pause === 'none' && !s.finished);
   if (!same('el#alert', alert)) el.classList.toggle('alert', alert);
-  if (alert && !same('el#alertcol', nb.from * s.diff)) el.style.setProperty('--alert', `color-mix(in srgb, ${zc(nb.from * s.diff)} 70%, transparent)`);
+  if (alert && !same('el#alertcol', nb.from * s.diff)) el.style.setProperty('--alert', zc(nb.from * s.diff));
 }
 
 // ---------- workout timeline ----------
@@ -189,8 +191,9 @@ function renderWorkout(s) {
     $('profile').setAttribute('viewBox', `0 0 ${VB_W} ${VB_H}`);
     $('profile').innerHTML = `
       <defs><clipPath id="past"><rect id="pastRect" x="0" y="0" width="0" height="${VB_H}"/></clipPath></defs>
-      <line x1="0" x2="${VB_W}" y1="${yOf(1)}" y2="${yOf(1)}" stroke="rgba(255,255,255,.18)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke"/>
-      <g opacity="0.30">${shapes}</g>
+      <line x1="0" x2="${VB_W}" y1="${yOf(1)}" y2="${yOf(1)}" stroke="rgba(255,255,255,.35)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke"/>
+      <g stroke="rgba(0,0,0,.55)" stroke-width="2" fill="none">${shapes.replace(/ fill="[^"]*"/g, '').replaceAll('<path ', '<path vector-effect="non-scaling-stroke" ')}</g>
+      <g opacity="0.42">${shapes}</g>
       <g clip-path="url(#past)">${shapes}</g>
       <path id="cur" fill="none" stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"/>
       <polyline id="trace" fill="none" stroke="rgba(255,255,255,.85)" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
@@ -238,11 +241,22 @@ function repaintAll() {
   dirty = false;
   if (!FULL_REPAINT) return;
   flip = !flip;
-  el.style.backgroundColor = flip ? 'rgba(12, 15, 21, 0.72)' : 'rgba(12, 15, 21, 0.716)';
+  el.style.backgroundColor = flip ? 'rgba(0, 0, 0, 0.004)' : 'rgba(0, 0, 0, 0.008)';
 }
 for (const ev of ['pointerdown', 'pointerup', 'pointerleave']) el.addEventListener(ev, () => requestAnimationFrame(repaintAll), true);
 // Widgets have no devtools handy: send page errors to the terminal.
 window.addEventListener('error', (e) => invoke('log', { msg: `JS error: ${e.message} @${e.lineno}` }));
 listen('ride', ({ payload }) => onState(payload));
+// "Stronger shadow" setting (bright films): thicker outline + a soft dark patch behind the widget.
+const look = (l) => { document.body.classList.toggle('strong', !!l.strongShadow); for (const c of String(l.dev || '').split(/\s+/).filter(Boolean)) document.body.classList.add(c); fit(); repaintAll(); };
+listen('look', ({ payload }) => look(payload));
+invoke('look').then(look).catch(() => {});
 invoke('snapshot').then(onState);
 fit();
+
+// No pinch zoom (WebKitGTK zooms a page on a two-finger pinch unless the page takes the touch):
+// mid-ride, nobody wants to fix a zoomed widget. Single taps and drags are untouched.
+for (const ev of ['touchstart', 'touchmove']) {
+  addEventListener(ev, (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false, capture: true });
+}
+addEventListener('gesturestart', (e) => e.preventDefault());

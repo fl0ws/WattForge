@@ -6,32 +6,34 @@
 <!-- Dev harness: renders app/ui/overlay.html's widgets in a normal browser with a fake Tauri API.
      ?w=power|step|workout picks the widget. -->
 <script>
-  const label = new URLSearchParams(location.search).get('w') || 'power';
+  const Q = new URLSearchParams(location.search);
+  const label = Q.get('w') || 'power';  // ?bg=none: transparent page (for design/hud-check.html), ?strong=1
   const steps = [{ t0: 0, dur: 300, from: 0.45, to: 0.75 }, { t0: 300, dur: 180, from: 0.82, to: 0.82 }, { t0: 480, dur: 240, from: 0.95, to: 0.95 }];
   const snap = (t) => ({ mode: 'workout', id: 'x', name: 'Harness', t, total: 720, pause: 'none', finished: false, diff: 1, ftp: 200,
     target: 150, stepTarget: 164, power: 158 + Math.random() * 10, cadence: 88, hr: 132, kj: 40, stepIndex: t < 300 ? 0 : t < 480 ? 1 : 2,
-    steps, traceLen: 0, traceLast: null, trainer: 'sim', pedaling: true });
+    steps, traceLen: 0, traceLast: null, trainer: 'sim', pedaling: true, trainerOk: true, hrOk: true });
   const handlers = [];
   let t = 350;
   window.__TAURI__ = {
-    core: { invoke: async (cmd) => cmd === 'snapshot' ? snap(t) : cmd === 'trace' ? [] : cmd === 'widget_pos' ? [0, 0] : null },
-    event: { listen: async (_, cb) => handlers.push(cb) },
+    core: { invoke: async (cmd, a) => cmd === 'log' ? (document.title = a.msg) : cmd === 'look' ? { strongShadow: Q.get('strong') === '1' } : cmd === 'snapshot' ? snap(t) : cmd === 'trace' ? [] : cmd === 'widget_pos' ? [0, 0] : null },
+    event: { listen: async (name, cb) => name === 'ride' && handlers.push(cb) },
     window: { getCurrentWindow: () => ({ label }) },
   };
   setInterval(() => { t += 1; handlers.forEach((h) => h({ payload: snap(t) })); }, 250);
   window.addEventListener('error', (e) => { document.title = 'ERR ' + e.message; console.error(e.message); });
 </script>
-<link rel="stylesheet" href="../app/ui/style.css">
-<style>body { background: #345; min-height: 100vh; }</style>
+<script>document.write(`<link rel="stylesheet" href="../app/ui/style.css?${Date.now()}">`);</script>
+<style>body { background: #345; min-height: 100vh; } body.bare { background: transparent; }</style>
 </head>
 <body></body>
 <script>
   // Pull the widget markup + styles from the real page so the harness never drifts.
-  fetch('../app/ui/overlay.html').then((r) => r.text()).then((html) => {
+  fetch('../app/ui/overlay.html', { cache: 'no-store' }).then((r) => r.text()).then((html) => {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     document.head.append(...doc.querySelectorAll('style'));
+    document.body.className = doc.body.className + (Q.get('bg') === 'none' ? ' bare' : '');
     document.body.append(...[...doc.body.children].filter((n) => n.tagName !== 'SCRIPT'));
-    const s = document.createElement('script'); s.src = '../app/ui/overlay.js'; document.body.append(s);
+    const s = document.createElement('script'); s.src = '../app/ui/overlay.js?' + Date.now(); document.body.append(s);
   });
 </script>
 </html>

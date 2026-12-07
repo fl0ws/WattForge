@@ -40,14 +40,14 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
   changes must grab attention (3-2-1 beep + pulse): with a movie on, nobody watches the panels.
   Visual design is to be prototyped later.
 - **Ride data**: written to disk every second during the ride (a crash or power cut loses seconds,
-  not the ride) -> synced to the owner's server when online -> "Send to Strava" (API upload) and
+  not the ride) -> after the ride the summary asks: Save (to the rider's account on the server) / "Send to Strava" (API upload) and
   "Send to Garmin" (= save FIT + open Garmin Connect's import page; Garmin's API is closed to small
   apps). FIT export always available.
 - **Server**: optional and self-hostable, Docker on the owner's Proxmox VM (Ubuntu Server + Docker).
   Other people's heart-rate data is health data (GDPR) -> they run their own or opt in.
 - **Platforms**: Linux and Windows first. The owner's machine is KDE Plasma on **Wayland**.
-- **Power on screen** is a 3 s average refreshed 4x a second (raw power jumps with every pedal
-  stroke); recording and kJ use the raw values.
+- **Power on screen** is a 3 s average refreshed 2x a second (raw power jumps with every pedal
+  stroke); recording and kJ use the raw values. (Was 4x; 2x saves ~1/3 of the Pi's ride CPU, 2026-12-07.)
 - **Small widget** (watts, HR, next step) vs full widgets, toggled from WattForge's corner button.
   "Pop up at step changes" (setting, default on): the full widgets fly out of the small one for the
   last 5 s of a step and the first 10 s of the next. Dropped devices reconnect by themselves; a
@@ -76,7 +76,9 @@ cd app && cargo run                         # corner button bottom-right; first 
 cargo run -- --start free                   # dev: start right away (free | workout:<id> | random:<min>)
 WF_SPEED=6 cargo run -- --start workout:over-unders   # dev: ride clock 6x faster
 XDG_CONFIG_HOME=/tmp/x XDG_DATA_HOME=/tmp/x cargo run # dev: fresh settings + rides (clean first start)
-cargo test                                  # engine, gear, recorder, FIT, Strava connect page
+cargo test                                  # engine, gear, BLE parsing, recorder, FIT, Strava connect page
+WF_SIM=1 cargo run                          # dev: simulated gear even with a Bluetooth adapter
+WF_UI_HZ=4 cargo run                        # dev: screen updates per second (default 2)
 ```
 Windows (all override-redirect on Linux, `WF_MANAGED=1` = normal windows for debugging; each page
 resizes its window to its content via `fit`):
@@ -94,21 +96,96 @@ Rust (`src/`):
   "lost" trainer), 5 s ease-in, free-ride history, kJ, 3 s power average for the screen,
   `around_step_change()` for the pop-up. Ticked at 4 Hz by `tick()` in `main.rs`.
 - `gear.rs` trainer / HR / cadence: search, auto-connect the first found, switch, retry, drops come
-  back by themselves, cadence from the trainer. Only a simulated radio so far (`sim_drop` to test).
-- `trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider). Bluetooth FTMS comes later.
+  back by themselves, cadence from the trainer. Bluetooth when there's an adapter, otherwise (or with
+  `WF_SIM=1`) a simulated radio (`sim_drop` to test); the start log says which (`[gear] ...`).
+- `ble.rs` Bluetooth LE on its own thread (btleplug + tokio). Gear sends a `Want` (device id per kind
+  = Bluetooth address, search on/off), the radio scans while something is missing, connects what's
+  in range, retries after 3 s, and reports found / up / down. Trainer = FTMS 0x1826: Indoor Bike Data
+  (power, cadence), Control Point: request control + start, then Set Target Power (only on change,
+  at most every 0.5 s; nothing is sent before the first ride asks for a target). HR 0x180D,
+  cadence sensor CSC 0x1816 (crank revs). A device advertising FTMS counts only as a trainer.
+- `trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider); `ble::BleTrainer` is the real one.
 - `recorder.rs` one CSV line per second while riding (fsync every 5 s) in the data dir
   (Linux `~/.local/share/net.wattforge.app/rides/`); at Finish -> `.fit` + `.json` (totals, Strava
-  state). A CSV without `.json` at startup = crashed ride, finished then.
+  and server upload state). A CSV without `.json` at startup = crashed ride, finished then.
+  **After a ride (decided 2026-12-07: ask every time)** the summary shows the stats, a power graph
+  (`ride_trace`, from the CSV) and Save (to the rider's server account) / Send to Strava / Discard
+  (two taps; files move to `rides/.discarded/`, emptied after 30 days). Nothing leaves the device
+  until the rider taps; a ride left alone stays on the device. Uploads the rider asked for that
+  didn't get through (offline, app closed) are retried at startup.
 - `fit.rs` minimal FIT activity writer (records, pause events, lap, session cycling/indoor, activity);
   checked against the `fitparser` crate in tests.
 - `strava.rs` connect: local page on 127.0.0.1 (paste the rider's own API app Client ID/Secret, then
   Strava OAuth, scope `activity:write`); upload `.fit` + poll until processed; refresh tokens.
-  Auto-upload after Finish (setting, default on); stuck/offline uploads retried at startup.
+  Only when the rider taps Send (the old auto-upload setting is no longer used).
   Strava API apps start with room for 1 athlete: each rider uses their own API app.
+- `library.rs` the rider's account on their WattForge server (`server/`): Settings -> "Your account"
+  -> Connect opens a local page (only the 6-digit code from the website's account menu; the server
+  is always https://wattforge.bricksandbytes.dk, `WF_SERVER=<url>` overrides it for self-hosting or a
+  local test server; the server trades the code for a device key, no password on the Pi). Workouts = favourites (★) then the
+  rider's own, fetched into `<data dir>/server-workouts.json` (+ `server-favs.json`) at startup and
+  when the start/workouts view opens (at most once a minute), cleaned up (levels 0-3, no empty
+  repeats), listed before the built-ins. `upload_ride` sends the ride (summary + .fit, base64) on Save.
+  Live test against a running server: `WF_TEST_URL=... WF_TEST_CODE=... cargo test live_server -- --ignored`.
 - `config.rs` JSON in the config dir (`~/.config/net.wattforge.app/config.json`, mode 0600): FTP,
   auto-pause, pop-up, full/small, gear, widget positions, difficulty per workout, Strava, hotkeys
   (ctrl+shift+Up/Down/Space/W).
 - `workout.rs` blocks -> steps, built-in workouts, seeded random generator.
+- Look (2026-12-07): **Bare HUD** (direction C of `design/restyle.html`): no panels, white text and
+  thin lines straight on the film, IBM Plex (OFL; bundled in `app/ui/fonts/`, installed on the Pi).
+  Readability comes from a thin dark outline under the glyphs (`-webkit-text-stroke` +
+  `paint-order: stroke fill`) plus a soft shadow (`.hud`/`.ink` in `style.css`). Setting "Stronger
+  shadow" (`strongShadow`, `look` command/event) thickens it and adds a translucent dark patch behind each
+  widget for bright films; whether the default is enough is still to be seen on real films.
+  `python3 design/hud-check.py` builds `design/hud-check.html` (git-ignored, opens straight from
+  disk): the real widgets with a fake ride over dark / snow / beach / busy / white frames (keys 1-5,
+  S = stronger). Run it again after changing `app/ui`. The small widget shows a bolt (watts) and a heart. The panel still has the old look (not restyled yet).
+
+## Workout editor + server (`editor/`, `server/`)
+- `editor/` plain HTML/JS (ES modules, no build): list with mini profiles, drag the profile (up/down =
+  level, right edge = length), effort-colour buttons, repeats, undo/redo, totals, import
+  `.zwo/.erg/.mrc`, export `.zwo` (`formats.js`, tests: `node editor/formats.test.mjs`). Without a
+  server it keeps workouts in localStorage.
+- **Accounts (decided 2026-12-07)**: by invite + password. Each rider's workouts are private unless
+  they tick "Other riders can use it"; others then see it (with the author) and can star it or make
+  their own copy; only the author changes the original. The app lists favourites, then the rider's
+  own. Rides saved from the app go to the rider's account (list + .fit download on the website).
+- `editor/` with a server: sign-in / make-account dialog (`#join=<invite>` links), list grouped as
+  Favourites / Yours / From other riders, star, share toggle, read-only view + "Make my own copy" for
+  others' workouts, account dialog (pairing code for the app, connected apps, rides, invites for the
+  admin, password, sign out).
+- `server/wfserver.py` stdlib only (SQLite `$WF_DATA/wattforge.db`, ride .fit files in
+  `$WF_DATA/rides/<user>/`): serves the editor + the API listed in its docstring. Website = cookie
+  session (HttpOnly, SameSite=Strict, writes must be JSON); app = Bearer device key from pairing.
+  Passwords PBKDF2; 10 failed sign-ins/codes per address per 10 min. `python3 wfserver.py invite`
+  prints an invite link (the first account to join is the admin and gets version-1 workout files).
+  Tests: `python3 server/test_wfserver.py`. Docker: `mkdir -p server/data && docker compose -f
+  server/compose.yaml up -d --build`, then `docker compose -f server/compose.yaml exec wattforge python3
+  /app/server/wfserver.py invite` (port 8080; build context is the repo root; `WF_URL` = the public
+  address for invite links), reverse proxy with HTTPS in front passing X-Forwarded-For/-Proto
+  Local test: `WF_PORT=8781 WF_DATA=/tmp/wf python3 server/wfserver.py` (+ the same with `invite`).
+- **Live since 2026-12-07: https://wattforge.bricksandbytes.dk** on the home Docker host (ssh alias
+  `dockerhost`, 10.0.1.6): `~/docker/wattforge/` (own docker-compose.yml, source copied to `src/`,
+  data in `data/`), container `wattforge`, host port 8099. Cloudflare tunnel route in
+  `~/docker/cloudflare/config/.cloudflared/config.yml` (locally managed; dashboard hostnames are
+  ignored; applying a change = `docker restart cloudflare`, which drops every *.bricksandbytes.dk
+  site for ~10 s: ask the owner first). Deploy an update: `server/deploy.sh` (runs the server tests,
+  copies, rebuilds; data untouched). New invite: `ssh dockerhost 'cd ~/docker/wattforge && docker
+  compose exec -T wattforge python3 /app/server/wfserver.py invite'`. Behind Cloudflare the client
+  address is `CF-Connecting-IP` and HTTPS is read from `CF-Visitor` (Secure cookies).
+
+## WattForge OS (`kiosk/os/`, runs on the Pi)
+- `wfos.py` service on 127.0.0.1:8770: serves the launcher and an API (`/api/state`, play/home/
+  continue/close a streaming tab through Chromium's debug port, services list, volume + output via
+  `wpctl` (PipeWire), brightness over DDC/CI (`ddcutil --bus 20 setvcp 10 N`, never 0, never VCP D6),
+  Bluetooth headsets via `bluetoothctl`, power off). Settings: `~/.config/wattforge-os/settings.json`.
+- `launcher.html/.css/.js` the home screen Chromium opens (`--kiosk http://127.0.0.1:8770/`): clock,
+  Continue strip, streaming tiles, settings (streaming sites, headset, screen & sound, about).
+  Served from another port it runs in demo mode (fake data) for design work.
+- `oscorner.py` the kiosk's bottom-left corner (GTK layer-shell, overlay layer, no keyboard focus):
+  Home (shown while a stream is in front; pauses it) and Quick (volume, brightness, headset, turn off).
+  Replaces the old `power.py`.
+- Installed to `~/wfos` by `kiosk/pi/install.sh`; logs `/tmp/wfos.log`, `/tmp/oscorner.log`.
 - Design: `design/overlay.html` (widgets), `design/kiosk.html` (kiosk + WattForge mockup).
   Harnesses with a fake Tauri API (serve the repo: `python3 -m http.server 8765`):
   `design/widget-harness.html?w=power|step|workout`, `design/panel-harness.html[?page=corner]`.
@@ -121,14 +198,19 @@ something on screen* (the pages cache what they last wrote: `txt`/`sty` in overl
 common.js; numbers are rounded so tiny changes don't count). Rust queues a full GTK redraw each tick
 only on KDE (`WF_TICK_REDRAW=1/0` forces it; `WF_FULL_REPAINT=0` turns the alpha nudge off, test only).
 The DMABUF renderer fails on NVIDIA (`Failed to create GBM buffer`), so it stays disabled.
+No native scrollbars in the pages: WebKitGTK's overlay scrollbar fades in/out by itself and each fade
+frame repaints only its strip, which wiped the rest of the panel (Pi, 2026-12-07: Settings, Rides
+and Workouts opened as a thin sliver until touched; page nudges, GTK redraws, hide/show and
+`WEBKIT_DISABLE_COMPOSITING_MODE` didn't help). `.scroll` hides it (`scrollbar-width: none` +
+`::-webkit-scrollbar`).
 
 ## Pi test kiosk (`kiosk/pi/`)
 Raspberry Pi 4 (4 GB), Raspberry Pi OS Lite (Trixie) on a USB SSD, host `wattforge` (Wi-Fi + Ethernet,
 SSH key login as `thomas`, no password). greetd logs straight into sway (`sway.conf`), which runs
 Chromium (the "player", plain browser for now, not the WattForge OS launcher) and WattForge on top
-(XWayland override-redirect, drawn above fullscreen too). Bottom-left: the kiosk's power button (`power.py`, Python GTK +
-layer-shell on the overlay layer, no keyboard focus; tap -> "Shut down?" -> `systemctl poweroff`, which
-logind allows the seat session without a password), a stand-in until the WattForge OS launcher exists. Install/refresh:
+(XWayland override-redirect, drawn above fullscreen too). Chromium opens the WattForge OS launcher (see above); bottom-left is
+WattForge OS's corner (`oscorner.py`; "Turn off" -> `systemctl poweroff`, which logind allows the seat
+session without a password). Install/refresh:
 ```
 rsync -rlp --delete --exclude target --exclude app/out --exclude .git ./ thomas@<pi>:WattForge/
 ssh thomas@<pi> 'cd WattForge/app && cargo build --release && ~/WattForge/kiosk/pi/install.sh && sudo systemctl restart greetd'
@@ -137,7 +219,11 @@ Touch: Atmel maXTouch on the GPIO I2C bus, needs `maxtouch-overlay.dts` (custom,
 `maxtouch-ensure` (re-probes a flaky driver). A horizontal strip that ignores touch (2026-12-06: the keyboard's top
 row) was a loose ribbon cable on the touch controller, not software: log the raw events
 (python-evdev on `/dev/input/event2`, the controller reports screen pixels) to tell the two apart. On-screen keyboard: squeekboard, pops up on text-field
-focus (Chromium `--enable-wayland-ime --wayland-text-input-version=3`); layouts dk + us. It only works
+focus (Chromium `--enable-wayland-ime --wayland-text-input-version=3`); layouts dk + us.
+Chromium's kiosk is a *fullscreen* window, and sway hides the layer-shell "top" layer (squeekboard's)
+under fullscreen windows: the keyboard "showed" (space reserved, nothing drawn). `osk-overlay.so`
+(`kiosk/pi/osk-overlay.c`, built by install.sh, LD_PRELOADed by start.sh) rewrites squeekboard's
+layer request to "overlay" (2026-12-07). It only works
 because WattForge's windows never take keyboard focus (NOTIFICATION type, `accept_focus(false)` in
 `overlay::make_unmanaged`): sway focuses any other override-redirect window when it maps or is tapped.
 Touch drag of the widgets is done in Rust (`touch_drag` in main.rs, a GTK drag gesture): WebKitGTK
@@ -151,11 +237,41 @@ restarting the session (`sudo systemctl restart greetd`) cleared it. Check: grab
 python3-xlib from another client -> AlreadyGrabbed. Dump grabs: `setxkbmap -option grab:debug;
 xdotool key XF86LogGrabInfo` (into /tmp/sway.log). Injected X clicks (xdotool) prove nothing here:
 rootless XWayland routes the pointer by Wayland focus; test with a uinput touchscreen instead.
+2026-12-07, after a real ride + Finish (owner): the corner ignored taps again. This time XWayland got no
+touch at all (XI2 raw events: none) and held no pointer grab, while Chromium still took taps; restarting
+WattForge didn't help, restarting XWayland did. Suspect: sway left half-way in a touch sequence
+(`seatop_down` only returns to normal once every touch point is up). Not reproduced with virtual
+touches (start -> Finish -> bike works). Recovery without a session restart: WattForge OS quick panel ->
+"WattForge: Restart" (`POST /api/wattforge/restart`: saves the grab list to `~/wf-stuck/`, waits 1 s,
+`pkill -x Xwayland`; sway respawns it, start.sh restarts WattForge in ~2 s, Chromium keeps playing).
+Pi helpers in `~/wftest/`: `seq.py x,y,wait ...` (taps from one virtual touchscreen), `probe.sh` (do bike
+taps still toggle the panel?), `fresh.sh` (restart greetd, wait for the corner), `xiraw.py` (XI2 raw
+events), screenshots with `grim` (WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/1000).
+More helpers: `wfrestart.sh [VAR=value ...]` (restart WattForge under `wfloop.sh`, a copy of
+start.sh's loop, e.g. `WF_SIM=1`), `panelshot.sh NAME X,Y` (open the panel, tap a start-view row,
+screenshot to /tmp/NAME.png), `unpair.py` (forget the server account; WattForge stopped). Never
+`pkill -f`/`pgrep -f` a pattern that also appears in the ssh command itself: it kills the ssh session
+(and everything after it in the command) -- put such steps in a script file.
+WattForge's local pages (account / Strava connect) open in the kiosk's Chromium; WattForge OS never
+counts a 127.0.0.1/localhost tab as the film and closes them on Home (`is_local_page` in wfos.py);
+while one is open the corner shows Home (`front` = "page", `shown()`), since WattForge opens them itself.
+With `WF_SIM=1` on the Pi the simulated rider didn't start a ride (gear chosen = the real Bluetooth
+devices?); not looked into.
 Performance (2026-12-06, YouTube fullscreen, frames dropped in a 30 s window): Chromium decodes H.264 in
 hardware (V4L2VideoDecoder) but the rest of the path is CPU-heavy. 24 fps film: 1080p 3 %, 720p 2 %
 dropped, with or without a WattForge ride. 60 fps video: 720p ~50 %, 1080p ~67 % dropped even without
 WattForge. A ride cost ~44 % of one core (wattforge + WebKit + XWayland); repainting only on change
 and no per-tick GTK redraw brought it to ~17 % (`wfbench`-style: 20 s of a free ride, no video).
+Screen updates at 2 Hz (`WF_UI_HZ`, default 2; the engine/recorder tick stays 4 Hz; pause, step,
+target, link and mode changes go out at once): 15-16 % vs 23-29 % at 4 Hz (same sitting).
+Bare HUD vs the old look, same session (2026-12-07): both ~24-28 % at 4 Hz, i.e. no extra cost. Runs vary
+by several % and between sessions (17 % on 12-06), so only compare runs from one sitting.
+Expensive in WebKitGTK's software path: blurred shadows and CSS `filter` on anything that repaints
+(the profile's drop-shadow ~7 %, a blurred patch behind each widget ~12 %) and `isolation`
+(off-screen buffer). Text outlines (`-webkit-text-stroke`) and small shadows are ~free. Bench:
+`~/wftest/wfbench.sh WF_SIM=1 XDG_CONFIG_HOME=/tmp/wfb XDG_DATA_HOME=/tmp/wfb [WF_LOOK=strong|plain|hard]`
+(`WF_LOOK` adds classes to the widget pages). It stops start.sh and any other WattForge loop and
+leaves nothing running: restart the loop or greetd afterwards.
 Fixed: stacked WattForge copies after session restarts (start.sh), Pi OS's forced renderer
 accessibility (`chromium-kiosk.flags`, -30 % for the page process). Chromium's debug port is on
 127.0.0.1:9222 for measuring (CDP: Media.enable -> kVideoDecoderName, getVideoPlaybackQuality).
@@ -186,7 +302,8 @@ IsViewable; `strace -f -tt` finds such waits (a 25 s gap = D-Bus timeout). The o
   window stays above an active fullscreen video (keep-above doesn't); owner tested it over their
   real player: works. No window manager for that window -> the app drags it itself (confirmed). Open:
   layer-shell variant, Windows.
-- [ ] BLE: FTMS ERG on the Direto XR, HR strap, cadence.
+- [~] 2026-12-06 BLE: FTMS trainer (ERG), HR strap, CSC cadence written (`ble.rs`), parsers tested;
+  not yet tried with real devices (the PC has no Bluetooth; test on the Pi).
 - [x] 2026-11-26 overlay design approved (`design/overlay.html`).
 - [x] Workout engine + widgets + start screen (free ride, random, built-ins, "again") on a simulated
   trainer; widgets verified over fullscreen mpv on KDE. Not yet: favourites, Windows build.
@@ -198,5 +315,13 @@ IsViewable; `strace -f -tt` finds such waits (a 25 s gap = D-Bus timeout). The o
 - [x] 2026-12-06 runs on the Pi 4 kiosk (sway + Chromium); setup panel shows over Chromium.
   Touch + on-screen keyboard work (tested with a virtual touchscreen). Not yet: over a fullscreen
   video on the Pi. Startup fixed (corner 1.5 s after launch, ~15 s from power-on).
-- [ ] Server in Docker; Garmin FIT flow; more sync targets.
-- [ ] Workout editor + .zwo/.erg/.mrc import.
+- [x] 2026-12-07 WattForge OS on the Pi: launcher, streaming tabs, Home/Continue, volume/output,
+  DDC brightness, headset pairing page, power off. Headset pairing not tried with a real headset.
+- [x] 2026-12-07 workout editor + server (Docker files written, run locally only; not deployed yet) +
+  app sync (tested against a local server).
+- [x] 2026-12-07 accounts (invite + password), favourites, public workouts + copies, pairing the app
+  with a code, ride summary with Save / Strava / Discard, rides on the server. Tested locally (server
+  tests, website in the browser, app <-> server live test), then deployed.
+- [x] 2026-12-07 server deployed: https://wattforge.bricksandbytes.dk (first invite made for the owner).
+- [ ] Garmin FIT flow; more sync targets.
+- [x] 2026-12-07 widgets + corner restyled as Bare HUD. Not yet: the panel, real-film check.

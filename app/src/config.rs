@@ -29,8 +29,28 @@ pub struct Config {
     pub full: bool,
     /// With the small widget showing, bring out the full widgets around each step change.
     pub peek: bool,
+    /// Bright films: more shadow behind the widgets' text and a soft dark halo.
+    pub strong_shadow: bool,
     pub gear: Remembered,
     pub strava: Strava,
+    /// The rider's own WattForge server (workouts made in the editor).
+    pub workout_server: WorkoutServer,
+}
+
+/// Where the editor's workouts come from. `url` empty = not connected.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkoutServer {
+    pub url: String,
+    /// This device's key from pairing (the website shows a code, the app trades it for this).
+    pub key: String,
+    /// The account it belongs to.
+    pub name: String,
+    /// Unix time of the last good sync, and how many workouts it brought.
+    pub synced_at: i64,
+    pub count: usize,
+    /// Last sync problem (empty = fine).
+    pub error: String,
 }
 
 /// Strava API access. The rider makes their own API app on strava.com (client id + secret);
@@ -86,8 +106,10 @@ impl Default for Config {
             setup_done: false,
             full: true,
             peek: true,
+            strong_shadow: false,
             gear: Remembered::default(),
             strava: Strava { auto_upload: true, ..Default::default() },
+            workout_server: WorkoutServer::default(),
         }
     }
 }

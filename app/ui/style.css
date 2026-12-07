@@ -20,3 +20,38 @@ html, body { margin: 0; color: var(--text);
 .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; letter-spacing: -0.02em; }
 .cap { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
 [hidden] { display: none !important; }
+
+/* Bare HUD (design/restyle.html, direction C): IBM Plex (OFL, fonts/README.md). The Pi has the
+   fonts installed (local), other machines use the bundled files. */
+@font-face { font-family: Plex; font-weight: 500; src: local("IBM Plex Sans Medium"), url(fonts/IBMPlexSans-Medium.ttf); }
+@font-face { font-family: Plex; font-weight: 600; src: local("IBM Plex Sans SemiBold"), url(fonts/IBMPlexSans-SemiBold.ttf); }
+@font-face { font-family: PlexCond; font-weight: 600; src: local("IBM Plex Sans Condensed SemiBold"), url(fonts/IBMPlexSansCondensed-SemiBold.ttf); }
+@font-face { font-family: PlexCond; font-weight: 700; src: local("IBM Plex Sans Condensed Bold"), url(fonts/IBMPlexSansCondensed-Bold.ttf); }
+@font-face { font-family: PlexMono; font-weight: 500; src: local("IBM Plex Mono Medium"), url(fonts/IBMPlexMono-Medium.ttf); }
+.hud {
+  font-family: Plex, sans-serif; color: #fff;
+  /* Text sits straight on the film. A thin dark outline drawn under the glyphs (paint-order) keeps
+     them readable on white; a small drop shadow lifts it off the film (wide blurred glows cost ~10 % of a Pi core). "Stronger shadow" (setting) thickens
+     both and puts a translucent dark patch behind each widget, for bright films. */
+  --stroke: 2px; --strokec: rgba(0,0,0,.55);
+  --sh: 0 1px 2px rgba(0,0,0,.8);
+  --shbox: 0 0 1px rgba(0,0,0,.9), 0 1px 3px rgba(0,0,0,.7);
+  --patch: transparent;
+}
+.hud.strong {
+  --stroke: 3px; --strokec: rgba(0,0,0,.8);
+  --sh: 0 1px 3px rgba(0,0,0,.95), 0 0 8px rgba(0,0,0,.6);
+  --shbox: 0 0 2px #000, 0 1px 4px rgba(0,0,0,.9);
+  --patch: rgba(0,0,0,.4);
+}
+/* Outline + shadow on every bit of text in a widget. */
+.hud .ink, .hud .ink * { -webkit-text-stroke: var(--stroke) var(--strokec); paint-order: stroke fill; text-shadow: var(--sh); }
+/* The dark patch (strong only): a plain translucent rounded background on the widget. A blurred
+   box-shadow (soft edges) looked nicer but cost ~12 % of a Pi core, as it is redrawn with every update. */
+.hud.strong .ink { background-image: linear-gradient(var(--patch), var(--patch)); border-radius: 14px; }
+/* Test variants (WF_LOOK=..., for benchmarks): "hard" = outline from 8 sharp text-shadows instead of
+   a stroke (cached glyphs, no path stroking), "plain" = no outline or shadow at all. */
+.hud.hard .ink, .hud.hard .ink * { -webkit-text-stroke: 0;
+  text-shadow: 1px 0 0 var(--strokec), -1px 0 0 var(--strokec), 0 1px 0 var(--strokec), 0 -1px 0 var(--strokec),
+    1px 1px 0 var(--strokec), -1px -1px 0 var(--strokec), 1px -1px 0 var(--strokec), -1px 1px 0 var(--strokec), 0 2px 1px rgba(0,0,0,.6); }
+.hud.plain .ink, .hud.plain .ink * { -webkit-text-stroke: 0; text-shadow: none; }

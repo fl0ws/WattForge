@@ -1,0 +1,17 @@
+# WattForge server on the home server (Docker). From the repo root:
+#   mkdir -p server/data && docker compose -f server/compose.yaml up -d --build
+#   docker compose -f server/compose.yaml exec wattforge python3 /app/server/wfserver.py invite
+# The invite link makes the first account (the admin). Put it behind the reverse proxy that does
+# HTTPS (e.g. wattforge.bricksandbytes.dk -> :8080); the proxy must pass X-Forwarded-For/-Proto.
+services:
+  wattforge:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      WF_URL: ${WF_URL:-https://wattforge.bricksandbytes.dk}
+    volumes:
+      - ./data:/data

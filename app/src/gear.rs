@@ -1,9 +1,10 @@
 //! Gear: which trainer, heart-rate strap and cadence sensor we use, and whether each one is
 //! connected right now.
 //!
-//! Only a simulated radio exists so far (the dev machine has no Bluetooth): devices "show up"
-//! a moment after a search starts and can be dropped on purpose. The Bluetooth backend
-//! (btleplug, FTMS 0x1826 / HR 0x180D / CSC 0x1816) will feed the same events.
+//! Two radios: Bluetooth LE (`ble.rs`: FTMS trainer, HR strap, CSC cadence sensor) and a
+//! simulated one, used when there's no Bluetooth adapter (or with `WF_SIM=1`): simulated devices
+//! "show up" a moment after a search starts and can be dropped on purpose. Both feed the same
+//! found / connected / lost changes into the slots below.
 //!
 //! Rules (same as the kiosk mockup):
 //! - searching finds devices; the first one of a kind connects by itself;
@@ -12,6 +13,9 @@
 //! - cadence comes from the trainer unless the rider picks a separate sensor.
 
 use serde::{Deserialize, Serialize};
+
+use crate::ble::{self, Ble};
+use crate::trainer::{SimTrainer, Trainer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,7 +26,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn i(self) -> usize {
+    pub fn i(self) -> usize {
         self as usize
     }
     pub fn parse(s: &str) -> Option<Kind> {
@@ -81,6 +85,8 @@ pub struct Remembered {
 #[serde(rename_all = "camelCase")]
 pub struct GearSnapshot {
     pub searching: bool,
+    /// No Bluetooth: simulated devices.
+    pub simulated: bool,
     pub trainer: Slot,
     pub hr: Slot,
     pub cad: Slot,
@@ -89,6 +95,7 @@ pub struct GearSnapshot {
 enum Event {
     Found(Kind, Found),
     Connected(Kind, String),
+    Lost(Kind, String),
 }
 
 /// How long the simulated radio takes for things (seconds).
@@ -97,6 +104,9 @@ const CONNECT_S: f64 = 0.9;
 const SIM_BACK_S: f64 = 6.0;
 
 pub struct Gear {
+    /// None = simulated radio.
+    ble: Option<Ble>,
+    retry: u32,
     slots: [Slot; 3],
     searching: bool,
     clock: f64,
@@ -105,20 +115,68 @@ pub struct Gear {
 }
 
 impl Gear {
-    /// Start with the devices used last time; they reconnect by themselves.
+    /// Start with the devices used last time; they reconnect by themselves. Uses Bluetooth when
+    /// there's an adapter (and `WF_SIM=1` isn't set), the simulated radio otherwise.
     pub fn new(r: &Remembered) -> Self {
-        let mut g = Gear { slots: Default::default(), searching: false, clock: 0.0, pending: Vec::new(), changed: true };
+        if std::env::var("WF_SIM").is_ok_and(|v| v == "1") {
+            eprintln!("[gear] simulated devices (WF_SIM=1)");
+            return Self::simulated(r);
+        }
+        match Ble::start() {
+            Ok(ble) => {
+                eprintln!("[gear] Bluetooth");
+                // Devices remembered from the simulated radio can't be found over Bluetooth.
+                let real = |d: &Option<Device>| d.clone().filter(|d| !d.id.starts_with("sim-"));
+                let r = Remembered { trainer: real(&r.trainer), hr: real(&r.hr), cad: real(&r.cad), ..r.clone() };
+                let mut g = Self::with_radio(Some(ble), &r);
+                g.sync();
+                g
+            }
+            Err(e) => {
+                eprintln!("[gear] no Bluetooth ({e}): simulated devices");
+                Self::simulated(r)
+            }
+        }
+    }
+
+    pub fn simulated(r: &Remembered) -> Self {
+        Self::with_radio(None, r)
+    }
+
+    fn with_radio(ble: Option<Ble>, r: &Remembered) -> Self {
+        let sim = ble.is_none();
+        let mut g = Gear { ble, retry: 0, slots: Default::default(), searching: false, clock: 0.0, pending: Vec::new(), changed: true };
         for (kind, dev, delay) in [(Kind::Trainer, &r.trainer, 1.2), (Kind::Hr, &r.hr, 2.0), (Kind::Cad, &r.cad, 2.4)] {
             if let Some(d) = dev {
                 let s = &mut g.slots[kind.i()];
                 s.found.push(Found { id: d.id.clone(), name: d.name.clone(), bars: 3 });
                 s.chosen = Some(d.clone());
                 s.link = Some(Link::Connecting);
-                g.pending.push((delay, Event::Connected(kind, d.id.clone())));
+                if sim {
+                    g.pending.push((delay, Event::Connected(kind, d.id.clone())));
+                }
             }
         }
         g.slots[Kind::Cad.i()].from_trainer = r.cad_from_trainer && r.cad.is_none();
         g
+    }
+
+    /// The trainer the engine drives: the Bluetooth one, or a virtual rider.
+    pub fn trainer(&self) -> Box<dyn Trainer> {
+        match &self.ble {
+            Some(b) => Box::new(b.trainer()),
+            None => Box::new(SimTrainer::new()),
+        }
+    }
+
+    /// Tell the Bluetooth radio what we want now (no-op for the simulated one).
+    fn sync(&mut self) {
+        let Some(b) = &self.ble else { return };
+        let id = |k: Kind| {
+            let s = &self.slots[k.i()];
+            if k == Kind::Cad && s.from_trainer { None } else { s.chosen.as_ref().map(|d| d.id.clone()) }
+        };
+        b.want(ble::Want { search: self.searching, ids: [id(Kind::Trainer), id(Kind::Hr), id(Kind::Cad)], retry: self.retry });
     }
 
     pub fn remembered(&self) -> Remembered {
@@ -164,6 +222,9 @@ impl Gear {
         }
         self.searching = on;
         self.changed = true;
+        if self.ble.is_some() {
+            return self.sync();
+        }
         if !on {
             self.pending.retain(|(_, e)| !matches!(e, Event::Found(..)));
             return;
@@ -187,6 +248,9 @@ impl Gear {
             s.from_trainer = false;
         }
         self.changed = true;
+        if self.ble.is_some() {
+            return self.sync();
+        }
         self.after(CONNECT_S, Event::Connected(kind, id.to_string()));
     }
 
@@ -197,6 +261,9 @@ impl Gear {
         s.chosen = None;
         s.link = None;
         self.changed = true;
+        if self.ble.is_some() {
+            return self.sync();
+        }
         if !on && self.searching {
             self.after(1.6, Event::Found(Kind::Cad, Found { id: "sim-cad".into(), name: "Simulated cadence sensor".into(), bars: 2 }));
         }
@@ -211,11 +278,18 @@ impl Gear {
         let Some(d) = s.chosen.clone() else { return };
         s.link = Some(Link::Connecting);
         self.changed = true;
+        if self.ble.is_some() {
+            self.retry += 1;
+            return self.sync();
+        }
         self.after(CONNECT_S, Event::Connected(kind, d.id));
     }
 
     /// Simulation: the device stops answering (battery, out of range...). It comes back later.
     pub fn sim_drop(&mut self, kind: Kind) {
+        if self.ble.is_some() {
+            return;
+        }
         let kind = if kind == Kind::Cad && self.slots[Kind::Cad.i()].from_trainer { Kind::Trainer } else { kind };
         let s = &mut self.slots[kind.i()];
         if s.link != Some(Link::Ok) {
@@ -234,7 +308,17 @@ impl Gear {
         let now = self.clock;
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|(t, _)| *t <= now);
         self.pending = rest;
-        for (_, e) in due {
+        let mut events: Vec<Event> = due.into_iter().map(|(_, e)| e).collect();
+        if let Some(b) = &self.ble {
+            for e in b.events() {
+                match e {
+                    ble::Event::Found(k, f) => events.push(Event::Found(k, f)),
+                    ble::Event::Up(k, id) => events.push(Event::Connected(k, id)),
+                    ble::Event::Down(k, id) => events.push(Event::Lost(k, id)),
+                }
+            }
+        }
+        for e in events {
             match e {
                 Event::Found(kind, f) => {
                     let s = &mut self.slots[kind.i()];
@@ -261,10 +345,20 @@ impl Gear {
                         // A trainer measures cadence too: use that unless a sensor was picked.
                         if kind == Kind::Trainer {
                             let c = &mut self.slots[Kind::Cad.i()];
-                            if c.chosen.is_none() {
+                            if c.chosen.is_none() && !c.from_trainer {
                                 c.from_trainer = true;
+                                self.sync();
                             }
                         }
+                    }
+                }
+                Event::Lost(kind, id) => {
+                    // A connection we had dropped. (A failed attempt while connecting stays
+                    // "connecting": the radio keeps trying.)
+                    let s = &mut self.slots[kind.i()];
+                    if s.chosen.as_ref().is_some_and(|d| d.id == id) && s.link == Some(Link::Ok) {
+                        s.link = Some(Link::Lost);
+                        self.changed = true;
                     }
                 }
             }
@@ -279,6 +373,7 @@ impl Gear {
         }
         GearSnapshot {
             searching: self.searching,
+            simulated: self.ble.is_none(),
             trainer: self.slots[Kind::Trainer.i()].clone(),
             hr: self.slots[Kind::Hr.i()].clone(),
             cad,
@@ -298,7 +393,7 @@ mod tests {
 
     #[test]
     fn first_start_finds_and_connects_by_itself() {
-        let mut g = Gear::new(&Remembered::default());
+        let mut g = Gear::simulated(&Remembered::default());
         assert!(!g.trainer_ok());
         g.search(true);
         run(&mut g, 5.0);
@@ -318,7 +413,7 @@ mod tests {
             cad: None,
             cad_from_trainer: true,
         };
-        let mut g = Gear::new(&r);
+        let mut g = Gear::simulated(&r);
         run(&mut g, 3.0);
         assert!(g.trainer_ok() && g.hr_ok());
 

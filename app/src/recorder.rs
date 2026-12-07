@@ -42,6 +42,8 @@ pub struct Ride {
     /// Finished after a crash instead of with the Finish button.
     pub recovered: bool,
     pub strava: Upload,
+    /// Sent to the rider's account on their WattForge server (`activity_id` unused).
+    pub server: Upload,
 }
 
 pub struct Recorder {
@@ -161,6 +163,7 @@ fn finalize(dir: &Path, id: &str, recovered: bool) -> std::io::Result<Option<Rid
         kj: (t.kj * 10.0).round() / 10.0,
         recovered,
         strava: Upload::default(),
+        server: Upload::default(),
     };
     save(dir, &ride)?;
     Ok(Some(ride))
@@ -209,6 +212,46 @@ pub fn list(dir: &Path) -> Vec<Ride> {
 
 pub fn load(dir: &Path, id: &str) -> Option<Ride> {
     serde_json::from_slice(&fs::read(dir.join(format!("{id}.json"))).ok()?).ok()
+}
+
+/// Discard a ride: its files move to `<rides>/.discarded/` (gone from the lists; emptied after
+/// 30 days), so a wrong tap can still be undone by hand.
+pub fn discard(dir: &Path, id: &str) -> std::io::Result<()> {
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return Err(std::io::Error::other("bad ride id"));
+    }
+    let bin = dir.join(".discarded");
+    fs::create_dir_all(&bin)?;
+    for ext in ["json", "fit", "csv"] {
+        let f = dir.join(format!("{id}.{ext}"));
+        if f.exists() {
+            fs::rename(&f, bin.join(format!("{id}.{ext}")))?;
+        }
+    }
+    let month = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    for e in fs::read_dir(&bin)?.flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < month) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    Ok(())
+}
+
+/// The ride's power in `n` slices (average of each, pauses left out; None = no power then).
+pub fn power_trace(dir: &Path, id: &str, n: usize) -> Vec<Option<u16>> {
+    let Ok((_, recs)) = read_csv(&dir.join(format!("{id}.csv"))) else { return Vec::new() };
+    let moving: Vec<&Rec> = recs.iter().filter(|r| !r.paused).collect();
+    if moving.is_empty() || n == 0 {
+        return Vec::new();
+    }
+    let n = n.min(moving.len());
+    (0..n)
+        .map(|i| {
+            let part = &moving[i * moving.len() / n..(i + 1) * moving.len() / n];
+            let p: Vec<u32> = part.iter().filter_map(|r| r.power.map(u32::from)).collect();
+            (!p.is_empty()).then(|| (p.iter().sum::<u32>() / p.len() as u32) as u16)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -260,6 +303,17 @@ mod tests {
         let r = Recorder::start(&dir, "Nothing", t0 + 7200).unwrap();
         assert_eq!(r.finish().unwrap(), None);
         assert_eq!(list(&dir).len(), 2);
+
+        // The summary's power trace: pauses left out, averaged per slice.
+        let trace = power_trace(&dir, &ride.id, 4);
+        assert_eq!(trace, vec![Some(200); 4]);
+        assert_eq!(power_trace(&dir, &ride.id, 1000).len(), 100);
+
+        // Discard: out of the list, files kept aside.
+        discard(&dir, &ride.id).unwrap();
+        assert_eq!(list(&dir).len(), 1);
+        assert!(dir.join(".discarded").join(format!("{}.fit", ride.id)).exists());
+        assert!(discard(&dir, "../x").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

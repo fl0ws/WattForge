@@ -35,11 +35,16 @@
   .minutes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .minutes button { padding: 12px 0; border-radius: 14px; background: rgba(255, 255, 255, 0.06); font-size: 22px; font-weight: 800; text-align: center; }
   .minutes button small { display: block; font-size: 11px; font-weight: 600; color: var(--faint); }
-  .scroll { max-height: 470px; overflow-y: auto; margin-right: -8px; padding-right: 8px; }
+  /* No native scrollbar: WebKitGTK's overlay scrollbar fades in/out by itself, and each fade frame
+     repaints only the scrollbar strip, which wipes the rest of the window (seen on the Pi: Settings
+     and Rides showed as a thin sliver until touched). Touch and wheel still scroll. */
+  .scroll { max-height: 470px; overflow-y: auto; margin-right: -8px; padding-right: 8px; scrollbar-width: none; }
+  .scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .card { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 12px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.05); }
   .card + .card { margin-top: 8px; }
   .card .name { font-size: 16px; font-weight: 700; }
   .card .meta { font-size: 13px; color: var(--dim); text-align: right; white-space: nowrap; }
+  .card .own { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; vertical-align: 2px; }
   .card svg { grid-column: 1 / 3; width: 100%; height: 30px; display: block; }
 
   /* gear rows */
@@ -104,6 +109,14 @@
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
   .stat { padding: 12px; border-radius: 14px; background: rgba(255, 255, 255, 0.06); }
   .stat b { display: block; font-size: 24px; font-weight: 800; }
+  .trace { margin: -2px 0 12px; height: 70px; border-radius: 14px; background: rgba(255, 255, 255, 0.04); overflow: hidden; }
+  .trace:empty { display: none; }
+  .trace svg { display: block; width: 100%; height: 100%; }
+  .twobtn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .twobtn .opt { margin: 0; justify-content: center; }
+  .opt.danger { color: var(--z5); }
+  .opt.danger.armed { background: var(--z5); color: #fff; }
+  .own.fav { color: var(--accent); }
   .stat span { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
   .status { font-size: 14px; color: var(--dim); display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   .status.err { color: #ff8b98; }

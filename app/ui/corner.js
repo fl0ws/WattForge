@@ -2,6 +2,10 @@
 // button, the small widget, and a warning when gear drops out during a ride.
 const root = $('root');
 const repaint = repainter(root, 'rgba(0, 0, 0, 0.004)', 'rgba(0, 0, 0, 0.008)');
+// "Strong shadow" setting (for bright films).
+const look = (l) => { document.body.classList.toggle('strong', !!l.strongShadow); for (const c of String(l.dev || '').split(/\s+/).filter(Boolean)) document.body.classList.add(c); repaint(); };
+listen('look', ({ payload }) => look(payload));
+invoke('look').then(look).catch(() => {});
 autoFit(root);
 
 let view = { panel: null, out: false, riding: false };
@@ -42,7 +46,7 @@ function renderMini(s) {
   const col = zc(s.stepTarget / s.ftp);
   const paused = { manual: 'Paused', auto: 'Auto-paused', waiting: 'Start pedalling', lost: 'Trainer lost' }[s.pause];
   if (s.mode === 'free' || !st) {
-    put($('mdot').style, 'background', String(col));
+    put($('mnext').style, 'color', paused ? '#fff' : String(col));
     put($('mnext'), 'textContent', String(paused || `Free ride · ${Math.round(s.stepTarget)} W`));
     put($('mcd'), 'textContent', String(mmss(s.t)));
     put($('mbar').style, 'width', String('0'));
@@ -51,15 +55,15 @@ function renderMini(s) {
   }
   const left = s.finished ? 0 : st.t0 + st.dur - s.t;
   if (nb) {
-    put($('mdot').style, 'background', String(zc(nb.from * s.diff)));
+    put($('mnext').style, 'color', paused ? '#fff' : String(zc(nb.from * s.diff)));
     put($('mnext'), 'textContent', String(paused || `Next ${stepWatts(nb, s)}`));
     put($('mcd'), 'textContent', String(`in ${mmss(left)} · now ${stepWatts(st, s)}`));
   } else {
-    put($('mdot').style, 'background', String(col));
+    put($('mnext').style, 'color', '#fff');
     put($('mnext'), 'textContent', String(s.finished ? 'Workout done' : paused || 'Last step'));
     put($('mcd'), 'textContent', String(s.finished ? 'Finish from the menu' : `${mmss(left)} left`));
   }
-  put($('mbar').style, 'width', `${Math.round((1 - left / st.dur) * 200) / 2}%`);
+  put($('mbar').style, 'width', `${Math.round(left / st.dur * 200) / 2}%`);
   put($('mbar').style, 'background', String(col));
   const alert = nb && left <= 5 && s.pause === 'none' && !s.finished;
   if (put.changed('mini#alert', !!alert)) $('mini').classList.toggle('alert', !!alert);

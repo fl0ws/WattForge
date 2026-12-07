@@ -3,10 +3,21 @@
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
 mkdir -p ~/kiosk
-cp "$HERE/sway.conf" "$HERE/session.sh" "$HERE/start.sh" "$HERE/power.py" ~/kiosk/
+cp "$HERE/sway.conf" "$HERE/session.sh" "$HERE/start.sh" ~/kiosk/
 chmod +x ~/kiosk/session.sh ~/kiosk/start.sh
-# Power button (power.py): GTK + layer-shell from Python.
-dpkg -s gir1.2-gtklayershell-0.1 python3-gi-cairo >/dev/null 2>&1 || sudo apt-get install -y -q python3-gi python3-gi-cairo gir1.2-gtklayershell-0.1
+rm -f ~/kiosk/power.py
+# WattForge OS (../os): service + home screen + corner.
+mkdir -p ~/wfos
+cp "$HERE/../os/"*.py "$HERE/../os/"*.html "$HERE/../os/"*.css "$HERE/../os/"*.js ~/wfos/
+# On-screen keyboard above fullscreen Chromium (see osk-overlay.c; start.sh preloads it).
+gcc -O2 -Wall -shared -fPIC -o ~/wfos/osk-overlay.so "$HERE/osk-overlay.c"
+# Corner: GTK + layer-shell from Python. Service: CDP websocket, PipeWire (sound, headsets),
+# ddcutil (brightness over HDMI DDC/CI; needs i2c-dev and the i2c group), the Plex font.
+PKGS="python3-gi python3-gi-cairo gir1.2-gtklayershell-0.1 python3-websocket pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth ddcutil fonts-ibm-plex curl xdotool x11-xkb-utils"
+dpkg -s $PKGS >/dev/null 2>&1 || sudo apt-get install -y -q $PKGS
+echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
+sudo modprobe i2c-dev
+id -nG | grep -qw i2c || sudo usermod -aG i2c "$(id -un)"
 sudo cp "$HERE/greetd.toml" /etc/greetd/config.toml
 # Touch: the Atmel maXTouch panel is on the GPIO I2C bus (not USB), so it needs the overlay,
 # and its driver sometimes fails at boot, so a oneshot service re-probes it.

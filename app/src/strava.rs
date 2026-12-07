@@ -300,7 +300,7 @@ fn handle(mut stream: TcpStream, base: &str, store: &impl Store) -> Option<Resul
     }
 }
 
-const PAGE_STYLE: &str = "body{font:17px/1.5 system-ui,sans-serif;background:#0b0e13;color:#f4f6fa;max-width:640px;margin:48px auto;padding:0 20px}
+pub(crate) const PAGE_STYLE: &str = "body{font:17px/1.5 system-ui,sans-serif;background:#0b0e13;color:#f4f6fa;max-width:640px;margin:48px auto;padding:0 20px}
 h1{font-size:28px;margin:0 0 6px}h1 span{color:#ffa628}ol{padding-left:22px}li{margin:8px 0}code{background:#1c222c;padding:2px 6px;border-radius:5px}
 a{color:#ffa628}label{display:block;font-weight:700;margin:18px 0 6px}input{width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #333b48;background:#151a22;color:inherit}
 button{margin-top:22px;font:inherit;font-weight:800;padding:14px 22px;border:0;border-radius:12px;background:#fc5200;color:#fff;cursor:pointer}
@@ -334,11 +334,11 @@ fn done_page(ok: bool, msg: &str) -> String {
     )
 }
 
-fn html(s: &str) -> String {
+pub(crate) fn html(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -370,7 +370,7 @@ fn dec(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_query(q: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_query(q: &str) -> Vec<(String, String)> {
     q.split('&').filter(|p| !p.is_empty()).map(|p| {
         let (k, v) = p.split_once('=').unwrap_or((p, ""));
         (dec(k), dec(v))

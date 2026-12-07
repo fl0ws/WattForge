@@ -10,60 +10,63 @@
   button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   #root { position: absolute; left: 0; top: 0; display: inline-flex; flex-direction: column; align-items: flex-end; gap: 10px;
     background: rgba(0, 0, 0, 0.004); }
-  .row { display: flex; gap: 10px; align-items: stretch; }
-  .btn { width: 72px; height: 72px; border-radius: 20px; background: var(--glass); border: 1px solid rgba(255, 166, 40, 0.35);
-    display: grid; place-items: center; color: var(--accent); position: relative; }
-  .btn svg { width: 34px; height: 34px; }
-  .btn.on { background: var(--accent); color: #1a0d02; border-color: transparent; }
-  .btn:active { transform: scale(0.95); }
-  .pip { position: absolute; top: 9px; right: 9px; width: 12px; height: 12px; border-radius: 50%; background: var(--z3); box-shadow: 0 0 0 3px #10141b; }
+  .row { display: flex; gap: 12px; align-items: center; padding: 8px; }
+  /* Bare HUD: outlined round buttons, the small widget is plain text on the film. */
+  /* A light dark fill (not a CSS filter: those are redrawn with every widget update) keeps the
+     white icon visible on a white film. */
+  .btn { width: 64px; height: 64px; border-radius: 50%; background: rgba(0, 0, 0, 0.32); border: 1.5px solid rgba(255, 255, 255, 0.85);
+    display: grid; place-items: center; color: #fff; position: relative; box-shadow: var(--shbox), inset var(--shbox); }
+  .btn svg { width: 30px; height: 30px; }
+  .btn.on { background: #fff; color: #000; }
+  .btn:active { background: rgba(255, 255, 255, 0.3); }
+  .pip { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--z3); box-shadow: 0 0 0 2px #000; }
   .pip.wait { background: var(--z4); }
   .pip.lost { background: var(--z5); }
 
-  .mini { height: 72px; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-radius: 20px;
-    background: var(--glass); border: 1px solid var(--line); cursor: pointer; }
-  .mini .mw { font-size: 38px; font-weight: 800; line-height: 1; white-space: nowrap; }
+  .mini { display: flex; align-items: center; gap: 22px; padding: 4px 10px; cursor: pointer; }
+  .mini .mw { font: 600 52px/0.9 PlexCond; white-space: nowrap; }
   /* Fixed widths so 99 -> 100 W (or HR) never changes the widget's size (the window follows it). */
-  .mini .mw span { display: inline-block; width: 4ch; text-align: right; }
-  .mini .mw small { font-size: 15px; font-weight: 600; color: var(--dim); margin-left: 3px; }
-  .mini .sep { width: 1px; height: 40px; background: var(--line); }
-  .mini .mh { display: flex; align-items: center; gap: 6px; font-size: 24px; font-weight: 700; }
-  .mini .mh span { display: inline-block; width: 3ch; }
-  .mini .mh svg { width: 20px; height: 20px; }
-  .mini .mn { display: grid; gap: 1px; width: 190px; }
-  .mini .mn .a { display: flex; align-items: center; gap: 7px; font-size: 16px; font-weight: 700; white-space: nowrap; }
-  .mini .mn .b { font-size: 13px; color: var(--dim); white-space: nowrap; }
-  .mini .bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; margin-top: 4px; }
+  .mini .mw span { display: inline-block; width: 3ch; text-align: right; }
+  .mini .mw small { font: 500 18px Plex; margin-left: 4px; color: rgba(255, 255, 255, 0.85); }
+  .mini .mh { font: 600 32px/0.9 PlexCond; white-space: nowrap; }
+  .mini .mh span { display: inline-block; width: 3ch; text-align: right; }
+  .mini .mh small { font: 500 12px PlexMono; letter-spacing: 0.12em; margin-left: 5px; color: rgba(255, 255, 255, 0.8); }
+  /* Indicator icons: a dark outline (paint-order) keeps them visible on a white film. */
+  .mini .ico { display: inline-block; vertical-align: baseline; stroke: rgba(0, 0, 0, 0.6); stroke-width: 1.6px; paint-order: stroke fill; stroke-linejoin: round; }
+  .mini .mw .ico { width: 26px; height: 26px; fill: var(--z4); margin-right: 2px; }
+  .mini .mh .ico { width: 20px; height: 20px; fill: var(--hr); margin-right: 2px; }
+  .mini .mn { display: grid; gap: 2px; width: 200px; text-align: right; }
+  .mini .mn .a { font: 600 18px Plex; white-space: nowrap; }
+  .mini .mn .b { font: 500 15px Plex; color: rgba(255, 255, 255, 0.88); white-space: nowrap; }
+  .mini .bar { height: 4px; background: rgba(255, 255, 255, 0.28); margin-top: 5px; box-shadow: var(--shbox); display: flex; justify-content: flex-end; }
   .mini .bar i { display: block; height: 100%; }
-  .dot { width: 11px; height: 11px; border-radius: 3px; flex: none; }
-  .mini.alert { box-shadow: inset 0 0 0 3px var(--alert); }
+  .mini.alert { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { filter: drop-shadow(0 0 8px var(--alert)); } }
 
-  .alert-box { width: 470px; display: flex; align-items: center; gap: 14px; padding: 14px 14px 14px 18px; border-radius: 18px;
-    background: rgba(40, 10, 16, 0.92); border: 2px solid var(--z5); }
-  .alert-box .tx { font-size: 17px; font-weight: 800; }
-  .alert-box .tx small { display: block; font-size: 13px; font-weight: 500; color: var(--dim); margin-top: 2px; }
-  .alert-box button { margin-left: auto; padding: 12px 18px; border-radius: 12px; background: var(--z5); color: #fff; font-size: 15px; font-weight: 800; flex: none; }
+  .alert-box { width: 470px; display: flex; align-items: center; gap: 14px; padding: 14px 14px 14px 18px; margin: 0 8px;
+    background: rgba(30, 6, 10, 0.94); border-left: 4px solid var(--z5); }
+  .alert-box .tx { font: 600 17px Plex; }
+  .alert-box .tx small { display: block; font: 500 13px Plex; color: rgba(255, 255, 255, 0.75); margin-top: 2px; }
+  .alert-box button { margin-left: auto; padding: 11px 18px; background: var(--z5); color: #fff; font: 600 15px Plex; flex: none; }
 </style>
 </head>
-<body>
+<body class="hud">
 <div id="root">
   <div class="alert-box" id="alert" hidden><div class="tx" id="alertt"></div><button id="alertb">Gear</button></div>
   <div class="row">
-    <div class="mini" id="mini" hidden title="Show the full widgets">
-      <div class="mw num"><span id="mpw">0</span><small>W</small></div>
-      <div class="sep"></div>
-      <div class="mh"><svg viewBox="0 0 24 24" fill="var(--hr)"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg><span class="num" id="mhr">--</span></div>
-      <div class="sep"></div>
+    <div class="mini ink" id="mini" hidden aria-label="Show the full widgets">
+      <div class="mw num"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4.5 13.5h6.5L9.5 22l9-11.5H12z"/></svg><span id="mpw">0</span><small>W</small></div>
+      <div class="mh num"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg><span id="mhr">--</span><small>BPM</small></div>
       <div class="mn">
-        <div class="a"><span class="dot" id="mdot"></span><span class="num" id="mnext"></span></div>
+        <div class="a num" id="mnext"></div>
         <div class="b num" id="mcd"></div>
         <div class="bar"><i id="mbar"></i></div>
       </div>
     </div>
-    <button class="btn" id="menu" hidden title="Ride menu" aria-label="Ride menu">
+    <button class="btn" id="menu" hidden aria-label="Ride menu">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h14"/></svg>
     </button>
-    <button class="btn" id="bike" title="WattForge" aria-label="WattForge">
+    <button class="btn" id="bike" aria-label="WattForge">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="16" r="4"/><circle cx="18" cy="16" r="4"/><path d="M6 16l4-8h5l3 8M10 8l2 8M9 5h3"/></svg>
       <span class="pip" id="pip" hidden></span>
     </button>

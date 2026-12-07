@@ -66,3 +66,10 @@ function repainter(el, a, b) {
 
 // These windows have no devtools handy: send page errors to the terminal.
 window.addEventListener('error', (e) => invoke('log', { msg: `JS error: ${e.message} @${e.lineno}` }));
+
+// No pinch zoom (WebKitGTK zooms a page on a two-finger pinch unless the page takes the touch):
+// mid-ride, nobody wants to fix a zoomed widget. Single taps and drags are untouched.
+for (const ev of ['touchstart', 'touchmove']) {
+  addEventListener(ev, (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false, capture: true });
+}
+addEventListener('gesturestart', (e) => e.preventDefault());
