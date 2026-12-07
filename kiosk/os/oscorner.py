@@ -119,6 +119,7 @@ class Corner(Gtk.Window):
         self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.panel.get_style_context().add_class("panel")
         self.panel.set_size_request(520, -1)
+        self.gestures = []
         self.vol, self.volv = self.slider("VOLUME", 0, 100, "/api/volume")
         self.bri, self.briv = self.slider("BRIGHTNESS", 1, 100, "/api/brightness")
         self.panel.pack_start(self.sep(), False, False, 4)
@@ -221,7 +222,35 @@ class Corner(Gtk.Window):
         sc.handler = changed
         box.pack_start(top, False, False, 0)
         box.pack_start(sc, False, False, 0)
-        self.panel.pack_start(box, False, False, 0)
+        # A finger anywhere on the row (name, value, track, a bit above or below) drags the value:
+        # GtkScale itself only reacts on its thin track and knob, and a finger lands ~20 px off
+        # (2026-12-07: every brightness drag started just below the knob and did nothing).
+        row = Gtk.EventBox()
+        row.add(box)
+        knob = 40  # scale slider min-width (CSS): the value runs from its centre at either end
+
+        def follow(x):
+            a = sc.get_allocation()
+            x0, _ = sc.translate_coordinates(row, 0, 0)
+            f = (x - x0 - knob / 2) / max(1, a.width - knob)
+            sc.set_value(round(lo + max(0.0, min(1.0, f)) * (hi - lo)))
+
+        drag = Gtk.GestureDrag.new(row)
+        drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def begin(g, x, _y):
+            g.set_state(Gtk.EventSequenceState.CLAIMED)
+            if sc.get_sensitive():
+                follow(x)
+
+        def update(g, dx, _dy):
+            ok, x, _y = g.get_start_point()
+            if ok and sc.get_sensitive():
+                follow(x + dx)
+        drag.connect("drag-begin", begin)
+        drag.connect("drag-update", update)
+        self.gestures.append(drag)  # a gesture lives only as long as a Python reference to it
+        self.panel.pack_start(row, False, False, 0)
         return sc, val
 
     def set_slider(self, sc, val, v):

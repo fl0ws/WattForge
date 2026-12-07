@@ -272,17 +272,24 @@ def set_volume(v):
 
 brightness = {"value": None, "want": None}
 _bright_cv = threading.Condition()
-DDC = ["ddcutil", "--bus", DDC_BUS, "--noverify", "--sleep-multiplier", ".2"]
+DDC = ["ddcutil", "--bus", DDC_BUS, "--noverify", "--sleep-multiplier", ".3"]
 
 
-def read_brightness():
+def ddc_brightness():
+    """The screen's brightness now, or None."""
     try:
         out = subprocess.run(DDC + ["getvcp", "10"], capture_output=True, text=True, timeout=8).stdout
         m = re.search(r"current value =\s*(\d+)", out)
-        if m:
-            brightness["value"] = int(m.group(1))
+        return int(m.group(1)) if m else None
     except (OSError, subprocess.TimeoutExpired) as e:
         log("brightness read:", e)
+        return None
+
+
+def read_brightness():
+    v = ddc_brightness()
+    if v is not None:
+        brightness["value"] = v
 
 
 def brightness_worker():
@@ -290,14 +297,29 @@ def brightness_worker():
     while True:
         with _bright_cv:
             while brightness["want"] is None:
-                _bright_cv.wait()
+                # The screen may not answer yet at startup (or after it was off): until it has
+                # given a value the slider stays disabled, so keep asking.
+                if not _bright_cv.wait(timeout=10) and brightness["value"] is None and brightness["want"] is None:
+                    _bright_cv.release()
+                    try:
+                        read_brightness()
+                    finally:
+                        _bright_cv.acquire()
             v = brightness["want"]
             brightness["want"] = None
-        try:
-            subprocess.run(DDC + ["setvcp", "10", str(v)], capture_output=True, timeout=8)
-            brightness["value"] = v
-        except (OSError, subprocess.TimeoutExpired) as e:
-            log("brightness write:", e)
+        # The screen drops some writes without an error (2026-12-07: ~1 in 3, at any speed), so
+        # read it back and write again until it sticks; a newer slider value takes over.
+        for attempt in range(6):
+            try:
+                subprocess.run(DDC + ["setvcp", "10", str(v)], capture_output=True, timeout=8)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                log("brightness write:", e)
+            time.sleep(0.25)
+            if brightness["want"] is not None or ddc_brightness() == v:
+                break
+        else:
+            log("brightness: the screen didn't take", v)
+        brightness["value"] = v
 
 
 def set_brightness(v):

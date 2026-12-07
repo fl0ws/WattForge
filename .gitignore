@@ -22,3 +22,7 @@ app/out/
 # Server data (workouts) when run from the repo
 server/data/
 design/hud-check.html
+
+# Python
+__pycache__/
+*.pyc

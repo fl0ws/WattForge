@@ -177,9 +177,10 @@ Rust (`src/`):
 ## WattForge OS (`kiosk/os/`, runs on the Pi)
 - `wfos.py` service on 127.0.0.1:8770: serves the launcher and an API (`/api/state`, play/home/
   continue/close a streaming tab through Chromium's debug port, services list, volume + output via
-  `wpctl` (PipeWire), brightness over DDC/CI (`ddcutil --bus 20 setvcp 10 N`, never 0, never VCP D6),
+  `wpctl` (PipeWire), brightness over DDC/CI (`ddcutil --bus 20 setvcp 10 N`, never 0, never VCP D6; the screen drops
+  ~1 in 3 writes without an error, so wfos reads it back and writes again),
   Bluetooth headsets via `bluetoothctl`, power off). Settings: `~/.config/wattforge-os/settings.json`.
-- `launcher.html/.css/.js` the home screen Chromium opens (`--kiosk http://127.0.0.1:8770/`): clock,
+- `launcher.html/.css/.js` the home screen (Settings = gear; the corner's Quick = sliders) Chromium opens (`--kiosk http://127.0.0.1:8770/`): clock,
   Continue strip, streaming tiles, settings (streaming sites, headset, screen & sound, about).
   Served from another port it runs in demo mode (fake data) for design work.
 - `oscorner.py` the kiosk's bottom-left corner (GTK layer-shell, overlay layer, no keyboard focus):
