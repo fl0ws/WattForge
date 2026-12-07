@@ -156,10 +156,18 @@ function selPaths() {
 }
 const many = () => selPaths().length > 1;
 const canMore = () => { const [arr, i] = parentOf(sel); return i + selPaths().length < arr.length; };
-/** Shift-click: select from the current block to this one (same level only). */
+/** Shift-click: select from the current block to this one (same level only); on a selected
+ *  block it deselects it (the first or last of a run; one in the middle ends the run there). */
 function extendTo(path) {
   if (!sel || path.length !== sel.length || path.slice(0, -1).join('.') !== sel.slice(0, -1).join('.')) return false;
-  const a = Math.min(sel.at(-1), path.at(-1)), b = Math.max(sel.at(-1) + selPaths().length - 1, path.at(-1));
+  const s0 = sel.at(-1), s1 = s0 + selPaths().length - 1, p = path.at(-1);
+  if (p >= s0 && p <= s1) { // already selected: take it out again (the run stays one piece)
+    if (s0 === s1) { sel = null; selN = 1; }
+    else if (p === s0) { sel = [...sel.slice(0, -1), s0 + 1]; selN = s1 - s0; }
+    else selN = p - s0; // the last one, or one in the middle: the run ends before it
+    return true;
+  }
+  const a = Math.min(s0, p), b = Math.max(s1, p);
   const lo = Math.min(a, sel.at(-1));
   sel = [...sel.slice(0, -1), lo];
   selN = b - lo + 1;
