@@ -88,6 +88,7 @@ for (const b of document.querySelectorAll('[data-adj]')) {
 }
 
 // ---------- power ----------
+const HR_ZONE = ['', '#c9d0d8', '#6cb6ff', '#2fd380', '#ffa628', '#ff4f63'];
 function renderPower(s) {
   const p = Math.max(0, Math.round(s.power)), goal = s.stepTarget;
   txt('pw', s.trainerOk ? p : '--');
@@ -102,16 +103,25 @@ function renderPower(s) {
   txt('pct', s.mode === 'workout' ? `${Math.round(s.diff * 100)} %` : '');
   txt('cad', s.trainerOk ? Math.round(s.cadence) : '--');
   txt('hr', s.hrOk ? Math.round(s.hr) : '--');
+  sty('hr', 'color', HR_ZONE[s.hrZone] || '');
 }
 
 // ---------- step ----------
 const BADGES = { manual: 'PAUSED', auto: 'AUTO-PAUSED', waiting: 'START PEDALLING', lost: 'TRAINER LOST' };
 function renderStep(s) {
-  const badge = s.finished ? 'DONE' : BADGES[s.pause];
+  const st = s.steps[s.stepIndex], nb = s.steps[s.stepIndex + 1];
+  // Notices that only matter while riding: ERG off for this block, low-cadence protection.
+  const soft = s.pause === 'none' && !s.finished && (s.easing ? 'SPIN FASTER · EASING OFF' : st && st.free ? 'ERG OFF · SHIFT YOURSELF' : '');
+  const badge = s.finished ? 'DONE' : BADGES[s.pause] || soft;
   vis('badge', !badge);
   txt('badge', badge || '');
   if (!same('badge#done', s.finished)) $('badge').classList.toggle('done', s.finished);
-  const st = s.steps[s.stepIndex], nb = s.steps[s.stepIndex + 1];
+  if (!same('badge#soft', !!soft && badge === soft)) $('badge').classList.toggle('soft', !!soft && badge === soft);
+  // The workout's own messages: 12 s each, from `at` seconds into the block.
+  const into = st ? s.t - st.t0 : 0;
+  const m = st && st.text && st.text.find((x) => into >= x.at && into < x.at + 12);
+  vis('msg', !m);
+  txt('msg', m ? m.msg : '');
   if (!st) return;
   const level = s.stepTarget / s.ftp;
   const col = zc(level);
@@ -138,12 +148,12 @@ function renderStep(s) {
   txt('cd', mmss(left));
   txt('cds', '');
   txt('now', stepWatts(st, s));
-  txt('nowsub', `for ${mmss(st.dur)}`);
+  txt('nowsub', `for ${mmss(st.dur)}${st.cadence ? ` · ${st.cadence} rpm` : ''}`);
   if (nb) {
     txt('nextl', 'Next');
     sty('next', 'color', zc(nb.from * s.diff));
-    txt('next', stepWatts(nb, s));
-    txt('nextsub', `for ${mmss(nb.dur)}`);
+    txt('next', nb.free ? 'Free effort' : stepWatts(nb, s));
+    txt('nextsub', `for ${mmss(nb.dur)}${nb.cadence ? ` · ${nb.cadence} rpm` : ''}`);
   } else {
     txt('nextl', s.finished ? 'Workout complete' : 'Last step');
     txt('next', '');

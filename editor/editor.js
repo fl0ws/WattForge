@@ -202,6 +202,34 @@ function mini(blocks, h = 26) {
   }).join('')}</svg>`;
 }
 
+// ---------- training plan (server only): a workout per day; the app offers today's first ----------
+let plan = [];
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+async function loadPlan() {
+  if (store.mode !== 'server') return;
+  try { plan = await store.req('GET', `api/plan?from=${today()}&days=28`) || []; } catch { plan = []; }
+  renderList();
+}
+function planHtml() {
+  if (!plan.length) return '';
+  const day = (d) => d === today() ? 'Today' : new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `<div class="group">Coming up</div>${plan.map((p) => `<div class="planrow"><span class="d">${day(p.day)}</span>
+    <button class="pn" data-id="${esc(p.workout)}">${esc(p.name)}</button><button class="x" data-unplan="${p.id}" title="Take it out of the plan">×</button></div>`).join('')}`;
+}
+const planBtn = () => (store.mode === 'server' && cur.id && all.some((w) => w.id === cur.id)
+  ? `<span class="planit"><input type="date" id="pday" value="${today()}" min="${today()}"><button class="btn" id="plan">Add to plan</button></span>` : '');
+function wirePlan() {
+  if (!$('plan')) return;
+  $('plan').onclick = async () => {
+    try {
+      await store.req('POST', 'api/plan', { day: $('pday').value, workout: cur.id });
+      msg = { text: `In your plan for ${$('pday').value}. WattForge offers it first that day.`, err: false };
+    } catch (e) { msg = { text: e.message, err: true }; }
+    await loadPlan();
+    render();
+  };
+}
+
 function renderList() {
   const byName = (a, b) => a.name.localeCompare(b.name);
   const item = (w) => `
@@ -217,8 +245,9 @@ function renderList() {
     ? group('Favourites', all.filter((w) => w.fav)) + group('Yours', all.filter((w) => w.mine && !w.fav))
       + group('From other riders', all.filter((w) => !w.mine && !w.fav))
     : [...all].sort(byName).map(item).join('');
-  $('list').innerHTML = unsaved + html || '<div class="item"><div class="m">No workouts yet.</div></div>';
-  document.querySelectorAll('.item[data-id]').forEach((b) => { b.onclick = () => open(b.dataset.id); });
+  $('list').innerHTML = planHtml() + (unsaved + html || '<div class="item"><div class="m">No workouts yet.</div></div>');
+  document.querySelectorAll('.item[data-id], .pn[data-id]').forEach((b) => { b.onclick = () => open(b.dataset.id); });
+  document.querySelectorAll('[data-unplan]').forEach((b) => { b.onclick = async () => { await store.req('DELETE', `api/plan/${b.dataset.unplan}`); loadPlan(); }; });
 }
 
 function open(id) {
@@ -368,17 +397,26 @@ function renderInspector() {
       <span class="label">Blocks</span><div class="vals"><button class="btn sm" data-act="pull">Take in the next block</button><button class="btn sm" data-act="push" ${b.blocks.length < 2 ? 'disabled' : ''}>Put the last block out</button><button class="btn sm" data-act="unwrap">Undo the repeat</button></div>
     </div>`;
   }
+  const first = (b.text || [])[0];
+  const extras = `<span class="label">Extras</span><div class="vals">
+      <div class="field"><span class="label">Cadence</span><input data-cad value="${b.cadence || ''}" placeholder="any" inputmode="numeric" style="width:4em"><span class="u">rpm</span></div>
+      <label class="field"><input type="checkbox" data-free ${b.free ? 'checked' : ''}> <span class="u">ERG off: the rider sets the effort (sprints)</span></label></div>
+    <span class="label">Message</span><div class="vals"><div class="field" style="flex:1"><input data-msg value="${esc(first ? first.msg : '')}" placeholder="Shown on screen during this block, e.g. “Stay seated”" style="flex:1;min-width:260px;text-align:left"></div>
+      <div class="field"><span class="u">after</span><input data-msgat value="${first ? first.at : 0}" inputmode="numeric" style="width:3.5em"><span class="u">s</span></div>
+      ${(b.text || []).length > 1 ? `<span class="u">+ ${b.text.length - 1} more from the imported file</span>` : ''}</div>`;
   if (b.type === 'ramp') {
     return `<div class="insp">
       <span class="label">Ramp</span><div class="vals">${timeField('dur', 'Length')}${lvl('from', 'From')}${lvl('to', 'To')}</div>
       <span class="label">End colour</span>${zones('to')}
       <span class="label">Make it</span><div class="vals"><button class="btn sm" data-act="tosteady">Steady instead</button></div>
+      ${extras}
     </div>`;
   }
   return `<div class="insp">
     <span class="label">Effort</span>${zones('level')}
     <span class="label">Steady</span><div class="vals">${timeField('dur', 'Length')}${lvl('level', 'Level')}</div>
     <span class="label">Make it</span><div class="vals"><button class="btn sm" data-act="toramp">A ramp instead</button></div>
+    ${extras}
   </div>`;
 }
 
@@ -407,6 +445,25 @@ function wireInspector() {
   main.querySelectorAll('[data-count]').forEach((btn) => {
     btn.onclick = () => { change(); const b = at(sel); b.count = Math.max(1, Math.min(99, b.count + Number(btn.dataset.count))); render(); };
   });
+  const cad = main.querySelector('[data-cad]');
+  if (cad) cad.onchange = () => {
+    const v = Math.round(Number(cad.value));
+    change();
+    if (v >= 30 && v <= 200) at(sel).cadence = v; else delete at(sel).cadence;
+    render();
+  };
+  const fr = main.querySelector('[data-free]');
+  if (fr) fr.onchange = () => { change(); if (fr.checked) at(sel).free = true; else delete at(sel).free; render(); };
+  const msg = main.querySelector('[data-msg]'), msgAt = main.querySelector('[data-msgat]');
+  const setMsg = () => {
+    const b = at(sel), text = msg.value.trim(), t = Math.max(0, Math.round(Number(msgAt.value) || 0));
+    change();
+    const rest = (b.text || []).slice(1);
+    b.text = text ? [{ at: t, msg: text }, ...rest] : rest;
+    if (!b.text.length) delete b.text;
+    render();
+  };
+  if (msg) { msg.onchange = setMsg; msgAt.onchange = setMsg; }
   const cv = main.querySelector('[data-countv]');
   if (cv) cv.onchange = () => { const n = Math.round(Number(cv.value)); if (n >= 1 && n <= 99) { change(); at(sel).count = n; } render(); };
   main.querySelectorAll('[data-act]').forEach((btn) => { btn.onclick = () => ACT[btn.dataset.act](); });
@@ -632,11 +689,12 @@ const starBtn = () => (store.mode === 'server' && cur.id
 function totalsHtml() {
   return `${statsHtml()}<span class="sp"></span>
     ${store.mode === 'server' ? `<label class="share"><input type="checkbox" id="pub" ${cur.public ? 'checked' : ''}> Other riders can use it</label>` : ''}
-    ${starBtn()}<button class="btn" id="exp">Export .zwo</button><button class="btn danger" id="del">Delete</button>
+    ${starBtn()}${planBtn()}<button class="btn" id="exp">Export .zwo</button><button class="btn danger" id="del">Delete</button>
     <button class="btn primary" id="save" ${dirty ? '' : 'disabled'}>${dirty ? 'Save' : 'Saved'}</button>`;
 }
 function wireTotals() {
   $('exp').onclick = exportZwo;
+  wirePlan();
   $('del').onclick = del;
   $('save').onclick = save;
   if ($('fav')) $('fav').onclick = toggleFav;
@@ -650,13 +708,14 @@ function renderReadOnly() {
     <div class="title"><h2>${esc(cur.name)}</h2></div>
     <p class="ro">By ${esc(cur.owner)}${cur.description ? ` · ${esc(cur.description)}` : ''}</p>
     <div id="chartwrap">${chartShell()}</div>
-    <div class="totals" id="tot">${statsHtml()}<span class="sp"></span>${starBtn()}
+    <div class="totals" id="tot">${statsHtml()}<span class="sp"></span>${starBtn()}${planBtn()}
       <button class="btn" id="exp">Export .zwo</button><button class="btn primary" id="copy">Make my own copy</button></div>
     <div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text) || 'Only its author can change it; a copy is yours to edit.'}</div>`;
   drawChart();
   $('overlay').querySelector('.hint')?.remove();
   $('exp').onclick = exportZwo;
   $('copy').onclick = copyIt;
+  wirePlan();
   if ($('fav')) $('fav').onclick = toggleFav;
   renderList();
 }
@@ -704,6 +763,7 @@ $('ftp').onchange = () => {
 $('new').onclick = () => newWorkout();
 
 function showSync() {
+  if (store.mode === 'server' && !showSync.planned) { showSync.planned = true; loadPlan(); }
   setSync(store.mode === 'server' ? `${all.filter((w) => w.mine).length} yours · ${all.filter((w) => w.fav).length} starred` : 'This browser only', store.mode === 'server' ? 'ok' : '');
   $('me').hidden = !store.me;
   if (store.me) $('me').textContent = `${store.me.name} ▾`;

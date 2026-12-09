@@ -31,8 +31,9 @@
         { id: 'threshold-builder', name: 'Threshold builder', total: 2640, difficulty: 1, steps },
         { id: 'rolling-hills', name: 'Rolling hills', total: 2460, difficulty: 0.96, steps },
       ],
+      week: { rides: 3, secs: 7110, km: 84.2, kj: 1204, tss: 160, streak: 4 }, cadenceGuard: true, maxHr: 186, plan: [{ id: 1, day: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), workout: 'over-unders', name: 'Over-unders 5×4' }],
       rides: [
-        { id: 'r1', name: 'Over-unders 5×4', start: now - 600, elapsedS: 2700, movingS: 2610, avgPower: 182, maxPower: 241, avgHr: 141, maxHr: 168, avgCadence: 89, kj: 475, recovered: false, strava: { status: '', activityId: null, error: null }, server: { status: '', activityId: null, error: null } },
+        { id: 'r1', name: 'Over-unders 5×4', start: now - 600, elapsedS: 2700, movingS: 2610, avgPower: 182, maxPower: 241, avgHr: 141, maxHr: 168, avgCadence: 89, kj: 475, distanceKm: 31.4, np: 196, tss: 58, intensity: 0.86, ftp: 228, best: [{ secs: 5, watts: 412, pb: false }, { secs: 60, watts: 301, pb: true }, { secs: 300, watts: 251, pb: false }, { secs: 1200, watts: 247, pb: true }], ftpSuggest: 235, ftpWhy: '20min', hrZones: [300, 900, 800, 500, 110], recovered: false, strava: { status: '', activityId: null, error: null }, server: { status: '', activityId: null, error: null } },
         { id: 'r2', name: 'Free ride', start: now - 86400 * 2, elapsedS: 1900, movingS: 1800, avgPower: 150, maxPower: 190, avgHr: null, maxHr: null, avgCadence: 85, kj: 270, recovered: true, strava: { status: 'error', activityId: null, error: "can't reach Strava (offline)" }, server: { status: 'done', activityId: null, error: null } },
         { id: 'r3', name: 'Random 45 min', start: now - 86400 * 4, elapsedS: 2700, movingS: 2700, avgPower: 170, maxPower: 260, avgHr: 138, maxHr: 170, avgCadence: 90, kj: 459, recovered: false, strava: { status: '', activityId: null, error: null }, server: { status: '', activityId: null, error: null } },
       ],

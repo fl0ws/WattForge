@@ -129,6 +129,18 @@
   .tile .ts { font-size: 13px; color: var(--dim); display: flex; align-items: center; gap: 7px; }
   .tile.ok .ts { color: var(--z3); font-weight: 700; } .tile.off .ts { color: var(--accent); font-weight: 700; }
   .tile:active { transform: scale(0.985); }
+  .minitiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .mtile { display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-width: 0; border-radius: 14px; text-align: left;
+    background: rgba(255, 255, 255, 0.06); border: 2px dashed rgba(255, 255, 255, 0.22); color: inherit; font: inherit; }
+  .mtile.ok { background: rgba(47, 211, 128, 0.14); border: 2px solid var(--z3); }
+  .mtile.wait { background: rgba(255, 166, 40, 0.12); border: 2px solid var(--accent); }
+  .mtile .ti { width: 24px; height: 24px; flex: none; color: var(--dim); } .mtile .ti svg { width: 24px; height: 24px; }
+  .mtile.ok .ti { color: var(--z3); } .mtile.wait .ti { color: var(--accent); }
+  .mtile .mt { display: flex; flex-direction: column; min-width: 0; }
+  .mtile b { font-size: 15px; font-weight: 800; white-space: nowrap; }
+  .mtile small { font-size: 13px; color: var(--dim); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .mtile.ok small { color: var(--z3); font-weight: 700; } .mtile.off:not(.opt) small { color: var(--accent); font-weight: 700; }
+  .mtile:active { transform: scale(0.985); }
   .picker { margin-top: 12px; padding: 12px 16px; border-radius: 16px; background: rgba(255, 255, 255, 0.06); display: flex; flex-direction: column; gap: 6px; }
   .picker .found { grid-column: auto; }
   .picker .about { font-size: 13px; color: var(--dim); line-height: 1.4; }
@@ -151,6 +163,12 @@
   .trace svg { display: block; width: 100%; height: 100%; }
   .twobtn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
   .twobtn .opt { margin: 0; justify-content: center; }
+  .week { margin: 0 0 12px; font-size: 14px; color: var(--dim); } .week b { color: var(--text); } .week .streak { color: var(--accent); }
+  .stats.tight .stat { padding: 8px 12px; } .stats.tight .stat b { font-size: 21px; } .stats.tight .stat b small { font-size: 14px; color: var(--dim); }
+  .stat.pb { outline: 2px solid var(--accent); } .stat.pb span { color: var(--accent); }
+  .row.suggest { margin: 0 0 12px; padding: 12px 14px; border-radius: 14px; background: rgba(255, 166, 40, 0.12); }
+  .primary-btn { background: var(--accent) !important; color: #1a0d02 !important; }
+  .status.ok { color: var(--z3); }
   .opt.danger { color: var(--z5); }
   .opt.danger.armed { background: var(--z5); color: #fff; }
   .own.fav { color: var(--accent); }

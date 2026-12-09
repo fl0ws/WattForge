@@ -48,6 +48,8 @@
   .now span, .next span { color: rgba(255, 255, 255, 0.85); }
   .next { font: 500 18px Plex; margin-top: 3px; white-space: nowrap; color: rgba(255, 255, 255, 0.9); }
   .next b { font-weight: 600; }
+  .msg { font: 500 17px Plex; margin-top: 6px; margin-left: auto; max-width: 330px; white-space: normal; line-height: 1.3; }
+  .badge.soft { background: var(--z4); }
   .step.alert { animation: pulse 1s ease-in-out infinite; }
   .step.alert .cd { color: var(--alert); }
   @keyframes pulse { 50% { filter: drop-shadow(0 0 10px var(--alert)); } }
@@ -87,6 +89,7 @@
   <div class="sbar"><i id="ring"></i></div>
   <div class="now"><b class="num" id="now">-</b> <span class="num" id="nowsub"></span></div>
   <div class="next"><span id="nextl">Next</span> <b class="num" id="next"></b> <span class="num" id="nextsub"></span></div>
+  <div class="msg" id="msg" hidden></div>
 </div>
 
 <div class="w workout ink" id="workout" hidden>

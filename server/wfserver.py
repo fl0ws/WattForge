@@ -26,6 +26,8 @@ sends it once (POST /api/pair/claim) and gets a device key (Bearer) back.
   GET    /api/rides                       your rides; PUT /api/rides/<id> {ride, fit (base64)} (app)
   GET    /api/rides/<id>.fit              download; DELETE /api/rides/<id>
   GET    /api/invites / POST /api/invites (admin)
+  GET    /api/plan?from=YYYY-MM-DD&days=N  your training plan: [{id, day, workout, name, total}]
+  POST   /api/plan {day, workout}         put a workout on a day; DELETE /api/plan/<id>
 
 Data: $WF_DATA (default ./data): wattforge.db + rides/<user id>/<ride id>.fit. Workouts from the
 first version (files in data/workouts/) go to the first account that joins.
@@ -56,6 +58,7 @@ MAX_RIDE = 16 * 1024 * 1024
 SESSION_DAYS = 60
 PAIR_SECS = 600
 COOKIE = "wf_session"
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def log(*a):
@@ -84,6 +87,8 @@ CREATE TABLE IF NOT EXISTS workouts (id TEXT PRIMARY KEY, owner INTEGER, name TE
   description TEXT NOT NULL DEFAULT '', blocks TEXT NOT NULL, public INTEGER NOT NULL DEFAULT 0,
   updated INTEGER NOT NULL, deleted INTEGER);
 CREATE TABLE IF NOT EXISTS favs (user_id INTEGER NOT NULL, workout_id TEXT NOT NULL, PRIMARY KEY (user_id, workout_id));
+CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL,
+  workout_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rides (user_id INTEGER NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL,
   uploaded INTEGER NOT NULL, PRIMARY KEY (user_id, id));
 """
@@ -223,6 +228,17 @@ def check_block(b, depth=0):
                 check_block(c, depth + 1)
     else:
         ok = False
+    if ok and t in ("steady", "ramp"):
+        # Extras: cadence target, ERG off, on-screen messages.
+        if "cadence" in b:
+            ok = num("cadence", 30, 200)
+        if "free" in b:
+            ok = ok and isinstance(b["free"], bool)
+        if "text" in b:
+            tx = b["text"]
+            ok = ok and isinstance(tx, list) and len(tx) <= 20 and all(
+                isinstance(x, dict) and isinstance(x.get("msg"), str) and 0 < len(x["msg"]) <= 200
+                and isinstance(x.get("at"), int) and not isinstance(x.get("at"), bool) and 0 <= x["at"] <= 86400 for x in tx)
     if not ok:
         raise ValueError(f"bad {t or 'unknown'} block")
 
@@ -501,6 +517,36 @@ class Handler(SimpleHTTPRequestHandler):
             if method == "DELETE":
                 q("DELETE FROM favs WHERE user_id = ? AND workout_id = ?", uid, wid)
                 return self.reply(204)
+
+        # -- training plan (a workout per day; the app offers today's first)
+        if path == "/api/plan" and method == "GET":
+            qs = dict(x.split("=", 1) for x in urlsplit(self.path).query.split("&") if "=" in x)
+            start = qs.get("from") or time.strftime("%Y-%m-%d")
+            if not DAY.fullmatch(start):
+                raise ValueError("from: YYYY-MM-DD")
+            days = max(1, min(366, int(qs.get("days", "31")) if qs.get("days", "31").isdigit() else 31))
+            end = time.strftime("%Y-%m-%d", time.gmtime(time.mktime(time.strptime(start, "%Y-%m-%d")) + days * 86400 + 43200))
+            out = []
+            for r_ in q("SELECT * FROM plan WHERE user_id = ? AND day >= ? AND day < ? ORDER BY day, id", uid, start, end):
+                w = one(uid, r_["workout_id"])
+                if w:
+                    out.append({"id": r_["id"], "day": r_["day"], "workout": w["id"], "name": w["name"]})
+            return self.reply(200, out)
+        if path == "/api/plan" and method == "POST":
+            b = self.body() or {}
+            day, wid = str(b.get("day", "")), str(b.get("workout", ""))
+            if not DAY.fullmatch(day):
+                raise ValueError("day: YYYY-MM-DD")
+            if not one(uid, wid):
+                return self.reply(404, {"error": "no such workout"})
+            if (q1("SELECT COUNT(*) AS n FROM plan WHERE user_id = ?", uid)["n"] or 0) >= 2000:
+                raise ValueError("the plan is full")
+            q("INSERT INTO plan (user_id, day, workout_id) VALUES (?, ?, ?)", uid, day, wid)
+            return self.reply(200, {"id": q1("SELECT MAX(id) AS id FROM plan WHERE user_id = ?", uid)["id"]})
+        m = re.fullmatch(r"/api/plan/(\d+)", path)
+        if m and method == "DELETE":
+            q("DELETE FROM plan WHERE id = ? AND user_id = ?", int(m.group(1)), uid)
+            return self.reply(204)
 
         # -- pairing and devices
         if path == "/api/pair" and method == "POST":

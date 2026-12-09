@@ -31,6 +31,10 @@ pub struct Config {
     pub peek: bool,
     /// Bright films: more shadow behind the widgets' text and a soft dark halo.
     pub strong_shadow: bool,
+    /// Low-cadence protection: ease the ERG target off while the rider grinds.
+    pub cadence_guard: bool,
+    /// For heart-rate zones (Z1..Z5 = <60/70/80/90 % / above).
+    pub max_hr: Option<u8>,
     pub gear: Remembered,
     pub strava: Strava,
     /// The rider's own WattForge server (workouts made in the editor).
@@ -107,6 +111,8 @@ impl Default for Config {
             full: true,
             peek: true,
             strong_shadow: false,
+            cadence_guard: true,
+            max_hr: None,
             gear: Remembered::default(),
             strava: Strava { auto_upload: true, ..Default::default() },
             workout_server: WorkoutServer::default(),

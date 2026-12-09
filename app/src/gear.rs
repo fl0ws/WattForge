@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ble::{self, Ble};
+pub use crate::ble::Cal as CalView;
 use crate::trainer::{SimTrainer, Trainer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +208,15 @@ impl Gear {
     /// Bluetooth readings per device (the trainer's own watts and a power meter's, apart).
     pub fn live(&self) -> Option<ble::Live> {
         self.ble.as_ref().map(|b| b.live())
+    }
+
+    /// Spin-down calibration (Bluetooth trainers only).
+    pub fn calibrate(&self) -> bool {
+        self.ble.as_ref().map(|b| b.calibrate()).is_some()
+    }
+
+    pub fn cal(&self) -> Option<CalView> {
+        self.ble.as_ref().map(|b| b.cal())
     }
 
     pub fn trainer_ok(&self) -> bool {

@@ -33,31 +33,63 @@ export function fromZwo(text, parseXml) {
   };
   const blocks = [];
   const notes = new Set();
+  // Cadence target and on-screen messages of a part (only set when the file has them).
+  const extra = (el, cadKeys = ['Cadence']) => {
+    const x = {};
+    const c = num(el, ...cadKeys);
+    const lo = num(el, 'CadenceLow'), hi = num(el, 'CadenceHigh');
+    const cad = Number.isFinite(c) ? c : Number.isFinite(lo) && Number.isFinite(hi) ? (lo + hi) / 2 : NaN;
+    if (Number.isFinite(cad) && cad > 0) x.cadence = Math.round(cad);
+    const text = Array.from(el.children).filter((t) => /^text(event|notification)$/i.test(t.tagName))
+      .map((t) => ({ at: Math.max(0, Math.round(num(t, 'timeoffset', 'TimeOffset') || 0)), msg: (t.getAttribute('message') || t.getAttribute('Message') || '').trim() }))
+      .filter((t) => t.msg);
+    if (text.length) x.text = text;
+    return x;
+  };
+  const loose = []; // messages at the top level, with times from the start of the workout
+  let t = 0;
   for (const el of Array.from(wk.children)) {
     const tag = el.tagName.toLowerCase();
     const dur = secs(num(el, 'Duration'));
+    const n = blocks.length;
     if (tag === 'steadystate') {
-      blocks.push({ type: 'steady', dur, level: round3(num(el, 'Power', 'PowerLow')) });
+      blocks.push({ type: 'steady', dur, level: round3(num(el, 'Power', 'PowerLow')), ...extra(el) });
     } else if (tag === 'warmup' || tag === 'cooldown' || tag === 'ramp') {
       let from = num(el, 'PowerLow'), to = num(el, 'PowerHigh');
       // Zwift writes cooldowns high -> low in PowerLow/PowerHigh order; keep the file's order.
-      blocks.push({ type: 'ramp', dur, from: round3(from), to: round3(to) });
+      blocks.push({ type: 'ramp', dur, from: round3(from), to: round3(to), ...extra(el) });
     } else if (tag === 'intervalst') {
       const count = Math.max(1, Math.round(num(el, 'Repeat')) || 1);
+      const { text, ...onX } = extra(el);
+      const offX = extra(el, ['CadenceResting']);
+      delete offX.text;
+      if (text) { onX.text = text; notes.add('Messages inside repeated intervals show on every repeat.'); }
       blocks.push({ type: 'repeat', count, blocks: [
-        { type: 'steady', dur: secs(num(el, 'OnDuration')), level: round3(num(el, 'OnPower', 'PowerOnHigh', 'PowerOnLow')) },
-        { type: 'steady', dur: secs(num(el, 'OffDuration')), level: round3(num(el, 'OffPower', 'PowerOffLow', 'PowerOffHigh')) },
+        { type: 'steady', dur: secs(num(el, 'OnDuration')), level: round3(num(el, 'OnPower', 'PowerOnHigh', 'PowerOnLow')), ...onX },
+        { type: 'steady', dur: secs(num(el, 'OffDuration')), level: round3(num(el, 'OffPower', 'PowerOffLow', 'PowerOffHigh')), ...offX },
       ] });
     } else if (tag === 'freeride') {
-      blocks.push({ type: 'steady', dur, level: 0.6 });
-      notes.add('Free-ride parts became steady 60 % (WattForge always sets the watts).');
+      blocks.push({ type: 'steady', dur, level: 0.6, free: true, ...extra(el) });
+      notes.add('Free-ride parts have ERG off: the rider sets the effort (60 % is shown as a guide).');
     } else if (tag === 'maxeffort') {
-      blocks.push({ type: 'steady', dur, level: 1.5 });
-      notes.add('Max-effort parts became steady 150 %.');
+      blocks.push({ type: 'steady', dur, level: 1.5, free: true, ...extra(el) });
+      notes.add('Max-effort parts have ERG off (150 % is shown as a guide).');
     } else if (tag === 'textevent' || tag === 'textnotification') {
+      const msg = (el.getAttribute('message') || el.getAttribute('Message') || '').trim();
+      if (msg) loose.push({ at: num(el, 'timeoffset', 'TimeOffset') || 0, msg });
       continue;
     } else {
       notes.add(`Skipped unknown part <${el.tagName}>.`);
+    }
+    if (blocks.length > n) t += totalSecs([blocks[n]]);
+  }
+  // Top-level messages go to the top-level part they fall in.
+  for (const m of loose) {
+    let t0 = 0;
+    for (const b of blocks) {
+      const d = totalSecs([b]);
+      if (m.at < t0 + d && b.type !== 'repeat') { (b.text ||= []).push({ at: Math.round(m.at - t0), msg: m.msg }); break; }
+      t0 += d;
     }
   }
   const bad = blocks.some((b) => (b.type === 'repeat' ? b.blocks : [b]).some((x) => [x.level, x.from, x.to].some((v) => v !== undefined && !Number.isFinite(v))));
@@ -72,13 +104,18 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
  *  written out in full (Zwift has nothing else for them). */
 export function toZwo(w) {
   const out = [];
+  const cad = (b, key = 'Cadence') => (b.cadence ? ` ${key}="${b.cadence}"` : '');
+  const part = (open, b) => (b.text && b.text.length
+    ? `    <${open}>\n${b.text.map((x) => `      <textevent timeoffset="${x.at}" message="${esc(x.msg)}"/>`).join('\n')}\n    </${open.split(' ')[0]}>`
+    : `    <${open}/>`);
   const emit = (b) => {
-    if (b.type === 'steady') out.push(`    <SteadyState Duration="${b.dur}" Power="${round3(b.level)}"/>`);
-    else if (b.type === 'ramp') out.push(`    <Ramp Duration="${b.dur}" PowerLow="${round3(b.from)}" PowerHigh="${round3(b.to)}"/>`);
+    if (b.type === 'steady' && b.free) out.push(part(`FreeRide Duration="${b.dur}"${cad(b)}`, b));
+    else if (b.type === 'steady') out.push(part(`SteadyState Duration="${b.dur}" Power="${round3(b.level)}"${cad(b)}`, b));
+    else if (b.type === 'ramp') out.push(part(`Ramp Duration="${b.dur}" PowerLow="${round3(b.from)}" PowerHigh="${round3(b.to)}"${cad(b)}`, b));
     else if (b.type === 'repeat') {
       const [a, c] = b.blocks;
-      if (b.blocks.length === 2 && a.type === 'steady' && c.type === 'steady') {
-        out.push(`    <IntervalsT Repeat="${b.count}" OnDuration="${a.dur}" OffDuration="${c.dur}" OnPower="${round3(a.level)}" OffPower="${round3(c.level)}"/>`);
+      if (b.blocks.length === 2 && a.type === 'steady' && c.type === 'steady' && !a.free && !c.free && !(c.text && c.text.length)) {
+        out.push(part(`IntervalsT Repeat="${b.count}" OnDuration="${a.dur}" OffDuration="${c.dur}" OnPower="${round3(a.level)}" OffPower="${round3(c.level)}"${cad(a)}${cad(c, 'CadenceResting')}`, a));
       } else {
         for (let i = 0; i < b.count; i++) b.blocks.forEach(emit);
       }

@@ -65,6 +65,26 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(st, 200, me)
         return c, me
 
+    def test_plan(self):
+        c, _ = self.join("planner")
+        w = c("POST", "/api/workouts", {"name": "Plan me", "blocks": [{"type": "steady", "dur": 60, "level": 0.6}]})[1]
+        st, r = c("POST", "/api/plan", {"day": "2026-12-10", "workout": w["id"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(c("POST", "/api/plan", {"day": "tomorrow", "workout": w["id"]})[0], 400)
+        self.assertEqual(c("POST", "/api/plan", {"day": "2026-12-10", "workout": "nope"})[0], 404)
+        st, plan = c("GET", "/api/plan?from=2026-12-09&days=7")
+        self.assertEqual([(p["day"], p["name"]) for p in plan], [("2026-12-10", "Plan me")])
+        self.assertEqual(c("GET", "/api/plan?from=2026-12-11&days=7")[1], [])
+        self.assertEqual(c("DELETE", f"/api/plan/{r['id']}")[0], 204)
+        self.assertEqual(c("GET", "/api/plan?from=2026-12-09&days=7")[1], [])
+
+    def test_block_extras(self):
+        ok = {"type": "steady", "dur": 60, "level": 1.5, "cadence": 95, "free": True, "text": [{"at": 5, "msg": "Go!"}]}
+        wfserver.check_block(ok)
+        for bad in ({"cadence": 5}, {"free": "yes"}, {"text": [{"at": -1, "msg": "x"}]}, {"text": [{"at": 1, "msg": ""}]}, {"text": "hi"}):
+            with self.assertRaises(ValueError):
+                wfserver.check_block({**ok, **bad})
+
     def test_flow(self):
         anon = self.client()
         self.assertEqual(anon("GET", "/api/info")[1]["version"], 2)

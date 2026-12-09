@@ -16,6 +16,16 @@ use crate::workout::{Block, Workout};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const FILE: &str = "server-workouts.json";
 const FAVS: &str = "server-favs.json";
+const PLAN: &str = "server-plan.json";
+
+/// A workout on a day of the rider's training plan (from the website).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Planned {
+    pub id: i64,
+    pub day: String,
+    pub workout: String,
+    pub name: String,
+}
 
 /// The WattForge server riders connect to. Self-hosters (and tests against a local server) set
 /// `WF_SERVER`; the connect page never asks for an address.
@@ -54,6 +64,10 @@ fn status_error(code: u16) -> String {
 /// Fetch the workouts for the start list: favourites first, then the rider's own (checked + cleaned
 /// up), and which of them are favourites. Errors are said plainly for the panel.
 pub fn fetch(s: &WorkoutServer) -> Result<(Vec<Workout>, Vec<String>), String> {
+    fetch_with(s, &[])
+}
+
+fn fetch_with(s: &WorkoutServer, planned: &[String]) -> Result<(Vec<Workout>, Vec<String>), String> {
     if s.url.is_empty() || s.key.is_empty() {
         return Err("not connected".into());
     }
@@ -63,16 +77,35 @@ pub fn fetch(s: &WorkoutServer) -> Result<(Vec<Workout>, Vec<String>), String> {
         return Err(status_error(resp.status().as_u16()));
     }
     let raw: Vec<serde_json::Value> = resp.json().map_err(|_| "that address isn't a WattForge server".to_string())?;
-    Ok(pick(raw))
+    Ok(pick(raw, planned))
+}
+
+/// The plan from yesterday (UTC; the page picks the rider's local today) for two weeks. An older
+/// server without plans gives an empty one.
+fn fetch_plan(s: &WorkoutServer) -> Vec<Planned> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let st = crate::recorder::stamp(now - 86_400);
+    let day = format!("{}-{}-{}", &st[0..4], &st[4..6], &st[6..8]);
+    client().get(format!("{}/api/plan?from={day}&days=16", s.url)).bearer_auth(&s.key).send().ok()
+        .filter(|r| r.status().as_u16() == 200)
+        .and_then(|r| r.json::<Vec<Planned>>().ok())
+        .unwrap_or_default()
+}
+
+/// The synced plan.
+pub fn plan(dir: &Path) -> Vec<Planned> {
+    std::fs::read(dir.join(PLAN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// Favourites (in the server's order, by name), then the rider's own that aren't favourites.
-fn pick(raw: Vec<serde_json::Value>) -> (Vec<Workout>, Vec<String>) {
+/// Planned workouts (maybe someone else's public one) come along with the rider's own.
+fn pick(raw: Vec<serde_json::Value>, planned: &[String]) -> (Vec<Workout>, Vec<String>) {
     let flag = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
     let (mut favs, mut own) = (Vec::new(), Vec::new());
     for v in raw {
         let (fav, mine) = (flag(&v, "fav"), flag(&v, "mine"));
-        if !fav && !mine {
+        let in_plan = v.get("id").and_then(|x| x.as_str()).is_some_and(|id| planned.iter().any(|p| p == id));
+        if !fav && !mine && !in_plan {
             continue;
         }
         if let Some(w) = serde_json::from_value::<Workout>(v).ok().and_then(clean) {
@@ -96,7 +129,8 @@ fn short(e: &reqwest::Error) -> String {
 
 /// Fetch and keep them on disk. Returns how many.
 pub fn sync(dir: &Path, s: &WorkoutServer) -> Result<usize, String> {
-    let (list, favs) = fetch(s)?;
+    let plan = fetch_plan(s);
+    let (list, favs) = fetch_with(s, &plan.iter().map(|p| p.workout.clone()).collect::<Vec<_>>())?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let put = |name: &str, bytes: Vec<u8>| -> Result<(), String> {
         let tmp = dir.join(format!("{name}.tmp"));
@@ -104,6 +138,7 @@ pub fn sync(dir: &Path, s: &WorkoutServer) -> Result<usize, String> {
         std::fs::rename(&tmp, dir.join(name)).map_err(|e| e.to_string())
     };
     put(FAVS, serde_json::to_vec(&favs).map_err(|e| e.to_string())?)?;
+    put(PLAN, serde_json::to_vec(&plan).map_err(|e| e.to_string())?)?;
     put(FILE, serde_json::to_vec(&list).map_err(|e| e.to_string())?)?;
     Ok(list.len())
 }
@@ -184,6 +219,7 @@ pub fn load(dir: &Path) -> Vec<Workout> {
 pub fn clear(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(FILE));
     let _ = std::fs::remove_file(dir.join(FAVS));
+    let _ = std::fs::remove_file(dir.join(PLAN));
 }
 
 /// Keep the engine safe from odd files: sane levels and lengths, nothing empty.
@@ -193,12 +229,17 @@ fn clean(mut w: Workout) -> Option<Workout> {
             *x = if x.is_finite() { x.clamp(0.0, 3.0) } else { 0.5 };
         };
         match b {
-            Block::Steady { dur, level } => {
+            Block::Steady { dur, level, x } => {
+                x.cadence = x.cadence.map(|c| c.clamp(30, 200));
+                x.text.retain(|t| !t.msg.trim().is_empty());
+                x.text.iter_mut().for_each(|t| t.msg = t.msg.chars().take(200).collect());
                 lvl(level);
                 *dur = (*dur).clamp(1, 86_400);
                 true
             }
-            Block::Ramp { dur, from, to } => {
+            Block::Ramp { dur, from, to, x } => {
+                x.cadence = x.cadence.map(|c| c.clamp(30, 200));
+                x.text.retain(|t| !t.msg.trim().is_empty());
                 lvl(from);
                 lvl(to);
                 *dur = (*dur).clamp(1, 86_400);
@@ -362,7 +403,7 @@ mod tests {
         assert_eq!(list.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         assert_eq!(list[0].name, "A");
         match &list[0].blocks[0] {
-            Block::Steady { dur, level } => assert_eq!((*dur, *level), (1, 3.0)),
+            Block::Steady { dur, level, .. } => assert_eq!((*dur, *level), (1, 3.0)),
             _ => panic!(),
         }
         match &list[1].blocks[0] {
@@ -375,9 +416,10 @@ mod tests {
     fn favourites_first_then_own() {
         let w = |id: &str, fav: bool, mine: bool| serde_json::json!({"id": id, "name": id, "fav": fav, "mine": mine,
             "blocks": [{"type": "steady", "dur": 60, "level": 0.7}]});
-        let (list, favs) = pick(vec![w("a-own", false, true), w("b-public", false, false), w("c-fav", true, false), w("d-both", true, true)]);
+        let (list, favs) = pick(vec![w("a-own", false, true), w("b-public", false, false), w("c-fav", true, false), w("d-both", true, true)], &[]);
         assert_eq!(list.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["c-fav", "d-both", "a-own"]);
-        assert_eq!(favs, ["c-fav", "d-both"]);
+        assert_eq!(favs, ["c-fav", "d-both"]);        let (list, _) = pick(vec![w("a-own", false, true), w("b-public", false, false)], &["b-public".to_string()]);
+        assert_eq!(list.len(), 2, "a planned public workout comes along");
     }
 
     #[test]

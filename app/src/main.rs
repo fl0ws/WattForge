@@ -179,8 +179,14 @@ fn panel_data(st: State<AppState>) -> Value {
             })
         })
         .collect();
-    let rides: Vec<Ride> = recorder::list(&st.rides_dir).into_iter().take(12).collect();
+    let all = recorder::list(&st.rides_dir);
+    let week = week_totals(&all, now_unix());
+    let rides: Vec<Ride> = all.into_iter().take(12).collect();
     json!({
+        "week": week,
+        "plan": library::plan(&st.data_dir),
+        "cadenceGuard": c.cadence_guard,
+        "maxHr": c.max_hr,
         "ftp": c.ftp,
         "autoPause": c.auto_pause_s,
         "freeWatts": c.free_watts.unwrap_or_else(|| default_free_watts(c.ftp)),
@@ -194,6 +200,29 @@ fn panel_data(st: State<AppState>) -> Value {
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
         "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
+    })
+}
+
+/// This week's riding (the last 7 days) and the streak: weeks in a row with at least one ride.
+fn week_totals(rides: &[Ride], now: i64) -> Value {
+    const WEEK: i64 = 7 * 86_400;
+    let this: Vec<&Ride> = rides.iter().filter(|r| r.start > now - WEEK && r.moving_s >= 60).collect();
+    let mut streak = 0;
+    loop {
+        let (a, b) = (now - WEEK * (streak + 1), now - WEEK * streak);
+        if rides.iter().any(|r| r.start > a && r.start <= b && r.moving_s >= 60) {
+            streak += 1;
+        } else {
+            break;
+        }
+    }
+    json!({
+        "rides": this.len(),
+        "secs": this.iter().map(|r| r.moving_s).sum::<u32>(),
+        "kj": this.iter().map(|r| r.kj).sum::<f64>().round(),
+        "km": (this.iter().map(|r| r.distance_km).sum::<f64>() * 10.0).round() / 10.0,
+        "tss": this.iter().filter_map(|r| r.tss).sum::<f64>().round(),
+        "streak": streak,
     })
 }
 
@@ -244,6 +273,8 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
         let mut e = st.engine.lock().unwrap();
         e.ftp = c.ftp;
         e.auto_pause_s = c.auto_pause_s;
+        e.guard = c.cadence_guard;
+        e.max_hr = c.max_hr;
         match kind.as_str() {
             "free" => {
                 e.start_free(c.free_watts.unwrap_or_else(|| default_free_watts(c.ftp)));
@@ -252,7 +283,8 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
             "workout" => {
                 let id = id.ok_or("missing workout id")?;
                 let w = find_workout(&st.data_dir, &id).ok_or("unknown workout")?;
-                let diff = c.difficulty.get(&id).copied().unwrap_or(1.0);
+                // The test always runs as written: it measures you.
+                let diff = if w.test.is_empty() { c.difficulty.get(&id).copied().unwrap_or(1.0) } else { 1.0 };
                 e.start_workout(w, diff);
                 c.last = Some(format!("workout:{id}"));
             }
@@ -266,9 +298,11 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
             other => return Err(format!("unknown ride kind {other}")),
         }
         save_config(&st, &c);
-        e.snapshot().name
+        let s = e.snapshot();
+        (s.name, recorder::Meta { ftp: c.ftp, test: s.test, max_hr: c.max_hr })
     };
-    match Recorder::start(&st.rides_dir, &name, now_unix()) {
+    let (name, meta) = name;
+    match Recorder::start(&st.rides_dir, &name, now_unix(), &meta) {
         Ok(r) => *st.recorder.lock().unwrap() = Some(r),
         Err(e) => eprintln!("[wattforge] can't record this ride: {e}"),
     }
@@ -315,6 +349,49 @@ fn finish(app: AppHandle, st: State<AppState>) {
 }
 
 #[tauri::command]
+fn skip_block(app: AppHandle, st: State<AppState>) {
+    st.engine.lock().unwrap().skip();
+    emit_ride(&app);
+}
+
+#[tauri::command]
+fn extend_block(app: AppHandle, st: State<AppState>, secs: Option<f64>) {
+    st.engine.lock().unwrap().extend(secs.unwrap_or(60.0).clamp(10.0, 600.0));
+    emit_ride(&app);
+}
+
+/// The summary's "Use it": a new base watt from a test or a strong ride.
+#[tauri::command]
+fn use_ftp(app: AppHandle, st: State<AppState>, id: String, watts: f64) {
+    {
+        let mut c = st.config.lock().unwrap();
+        c.ftp = watts.clamp(50.0, 600.0).round();
+        let mut e = st.engine.lock().unwrap();
+        if e.mode() == Mode::Idle {
+            e.ftp = c.ftp;
+        }
+        save_config(&st, &c);
+    }
+    // Remember on the ride that it was used (the summary then says so).
+    if let Some(mut r) = recorder::load(&st.rides_dir, &id) {
+        r.ftp_why = format!("{}:used", r.ftp_why.trim_end_matches(":used"));
+        let _ = recorder::save(&st.rides_dir, &r);
+    }
+    emit_rides(&app);
+}
+
+/// Spin-down calibration: start it / read how it's going (None without Bluetooth).
+#[tauri::command]
+fn calibrate(st: State<AppState>) -> bool {
+    st.gear.lock().unwrap().calibrate()
+}
+
+#[tauri::command]
+fn calibration(st: State<AppState>) -> Option<gear::CalView> {
+    st.gear.lock().unwrap().cal()
+}
+
+#[tauri::command]
 fn toggle_pause(app: AppHandle, st: State<AppState>) {
     st.engine.lock().unwrap().toggle_pause();
     emit_ride(&app);
@@ -337,9 +414,17 @@ fn set_settings(
     peek: Option<bool>,
     auto_upload: Option<bool>,
     strong_shadow: Option<bool>,
+    cadence_guard: Option<bool>,
+    max_hr: Option<u32>,
 ) {
     {
         let mut c = st.config.lock().unwrap();
+        if let Some(g) = cadence_guard {
+            c.cadence_guard = g;
+        }
+        if let Some(m) = max_hr {
+            c.max_hr = (m >= 100).then(|| m.min(230) as u8);
+        }
         if let Some(f) = ftp {
             c.ftp = f.clamp(50.0, 600.0).round();
         }
@@ -358,6 +443,8 @@ fn set_settings(
         }
         let mut e = st.engine.lock().unwrap();
         e.auto_pause_s = c.auto_pause_s;
+        e.guard = c.cadence_guard;
+        e.max_hr = c.max_hr;
         if e.mode() == Mode::Idle {
             e.ftp = c.ftp;
         }
@@ -1045,7 +1132,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             panel_data, panel, bike, start, finish, toggle_pause, adjust, set_settings, look, setup_done, sim_pedal, quit,
-            gear, gear_choose, gear_retry, gear_cadence, gear_forget, sim_drop,
+            gear, gear_choose, gear_retry, gear_cadence, gear_forget, skip_block, extend_block, use_ftp, calibrate, calibration, sim_drop,
             ride, strava_upload, server_upload, ride_discard,
             ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout

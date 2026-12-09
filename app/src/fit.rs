@@ -110,6 +110,56 @@ pub struct Totals {
     pub kj: f64,
 }
 
+/// Speed on a flat road at this power (m/s), like the big apps do indoors, so rides get a
+/// distance on Strava / Garmin: P = (Crr·m·g + ½·ρ·CdA·v²)·v, rider + bike 83 kg.
+pub fn virtual_speed(watts: f64) -> f64 {
+    if watts <= 0.0 {
+        return 0.0;
+    }
+    let (crr_mg, k) = (0.004 * 83.0 * 9.81, 0.5 * 1.225 * 0.32);
+    let (mut lo, mut hi) = (0.0, 30.0);
+    for _ in 0..50 {
+        let v = (lo + hi) / 2.0;
+        if (crr_mg + k * v * v) * v > watts { hi = v } else { lo = v }
+    }
+    (lo + hi) / 2.0
+}
+
+/// Ride distance in metres (moving seconds, virtual speed).
+pub fn distance_m(recs: &[Rec]) -> f64 {
+    recs.iter().filter(|r| !r.paused).map(|r| virtual_speed(r.power.unwrap_or(0) as f64)).sum()
+}
+
+/// Best average power over `secs` moving seconds (None if the ride is shorter).
+pub fn best_power(recs: &[Rec], secs: usize) -> Option<u16> {
+    let p: Vec<f64> = recs.iter().filter(|r| !r.paused).map(|r| r.power.unwrap_or(0) as f64).collect();
+    if secs == 0 || p.len() < secs {
+        return None;
+    }
+    let mut sum: f64 = p[..secs].iter().sum();
+    let mut best = sum;
+    for i in secs..p.len() {
+        sum += p[i] - p[i - secs];
+        best = best.max(sum);
+    }
+    Some((best / secs as f64).round() as u16)
+}
+
+/// Normalized power: 30 s rolling average, to the 4th power, averaged, 4th root.
+pub fn normalized_power(recs: &[Rec]) -> Option<u16> {
+    let p: Vec<f64> = recs.iter().filter(|r| !r.paused).map(|r| r.power.unwrap_or(0) as f64).collect();
+    if p.len() < 30 {
+        return None;
+    }
+    let mut sum: f64 = p[..30].iter().sum();
+    let mut acc = (sum / 30.0).powi(4);
+    for i in 30..p.len() {
+        sum += p[i] - p[i - 30];
+        acc += (sum / 30.0).powi(4);
+    }
+    Some((acc / (p.len() - 29) as f64).powf(0.25).round() as u16)
+}
+
 pub fn totals(recs: &[Rec]) -> Totals {
     let moving: Vec<&Rec> = recs.iter().filter(|r| !r.paused).collect();
     let avg = |v: Vec<f64>| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
@@ -137,6 +187,11 @@ pub fn activity(recs: &[Rec]) -> Vec<u8> {
     let start = recs.first().map_or(FIT_EPOCH, |r| r.unix);
     let end = recs.last().map_or(start, |r| r.unix);
     let t = totals(recs);
+    let dist = distance_m(recs);
+    let cm = |m: f64| V::D(Some((m * 100.0).round() as u32));
+    let mms = |v: f64| V::W(Some((v * 1000.0).round() as u16));
+    let avg_speed = if t.moving_s > 0 { dist / t.moving_s as f64 } else { 0.0 };
+    let max_speed = virtual_speed(t.max_power.unwrap_or(0) as f64);
 
     // file_id: activity, made by a "development" manufacturer.
     w.msg(0, 0, &[(0, V::E(4)), (1, V::W(Some(255))), (2, V::W(Some(1))), (3, V::Z(0x5746_0001)), (4, ts(start))]);
@@ -144,13 +199,16 @@ pub fn activity(recs: &[Rec]) -> Vec<u8> {
     // event: timer start / stop_all
     let event = |w: &mut Writer, unix: i64, ty: u8| w.msg(1, 21, &[(253, ts(unix)), (0, V::E(0)), (1, V::E(ty))]);
     let mut paused = true;
+    let mut d = 0.0;
     for r in recs {
         if r.paused != paused {
             event(&mut w, r.unix, if r.paused { 4 } else { 0 });
             paused = r.paused;
         }
         if !r.paused {
-            w.msg(2, 20, &[(253, ts(r.unix)), (7, V::W(r.power)), (4, V::B(r.cadence)), (3, V::B(r.hr))]);
+            let v = virtual_speed(r.power.unwrap_or(0) as f64);
+            d += v;
+            w.msg(2, 20, &[(253, ts(r.unix)), (7, V::W(r.power)), (4, V::B(r.cadence)), (3, V::B(r.hr)), (5, cm(d)), (6, mms(v))]);
         }
     }
     if !paused {
@@ -169,6 +227,9 @@ pub fn activity(recs: &[Rec]) -> Vec<u8> {
             (2, ts(start)),
             (7, ms(t.elapsed_s)),
             (8, ms(t.moving_s)),
+            (9, cm(dist)),
+            (13, mms(avg_speed)),
+            (14, mms(max_speed)),
             (15, V::B(t.avg_hr)),
             (16, V::B(t.max_hr)),
             (17, V::B(t.avg_cadence)),
@@ -189,6 +250,9 @@ pub fn activity(recs: &[Rec]) -> Vec<u8> {
             (6, V::E(6)),
             (7, ms(t.elapsed_s)),
             (8, ms(t.moving_s)),
+            (9, cm(dist)),
+            (14, mms(avg_speed)),
+            (15, mms(max_speed)),
             (16, V::B(t.avg_hr)),
             (17, V::B(t.max_hr)),
             (18, V::B(t.avg_cadence)),

@@ -88,7 +88,8 @@ resizes its window to its content via `fit`):
   `connect`: one tile per device kind (trainer / heart rate / cadence / power meter; green = connected, amber =
   connecting, dashed = not connected, tap to find) with live readings (`live` event, 2 Hz while the
   connect/gear/setup view is open), a picker under the tiles for the tapped kind, and Ride -> start.
-  The gear view and setup step 1 use the same tiles. Pages ask Rust for the view only after their
+  The gear view and setup step 1 use the same tiles; the start view (main menu) ends with 4 small status
+  tiles (tap one -> gear view with that kind's picker open; Gear is no longer in Settings). Pages ask Rust for the view only after their
   listeners are in (`ready()` in common.js), or the panel could open empty at startup.
 - **panel** (`ui/panel.*`, opens above the corner): views setup (gear + base watt), start, workouts,
   ride menu (pause, size, +/-, gear, settings, finish, sim controls), settings, gear, summary, rides.
@@ -143,7 +144,24 @@ Rust (`src/`):
 - `config.rs` JSON in the config dir (`~/.config/net.wattforge.app/config.json`, mode 0600): FTP,
   auto-pause, pop-up, full/small, gear, widget positions, difficulty per workout, Strava, hotkeys
   (ctrl+shift+Up/Down/Space/W).
-- `workout.rs` blocks -> steps, built-in workouts, seeded random generator.
+- `workout.rs` blocks -> steps, built-in workouts (incl. the ramp test), seeded random generator.
+  Steady/ramp blocks have optional extras (`Extra`, flattened in the JSON): `cadence` target,
+  `free` (ERG off: the trainer gets FTMS flat-road sim params and the rider shifts; .zwo FreeRide /
+  MaxEffort) and `text` messages (`{at, msg}`, shown 12 s in the step widget).
+- Training features (2026-12-09): **ramp test** (`test: "ramp"`: 1-min steps +8 % of base watt; ends
+  when cadence < 55 for 5 s or on "End the test"; summary offers 75 % of the best minute as base
+  watt, `use_ftp`). **Skip block / +1 min** in the ride menu (`skip_block`, `extend_block`).
+  **Low-cadence protection** (setting, on): < 55 rpm for 3 s eases the ERG target down to 60 %
+  until > 65 rpm; the step widget says "SPIN FASTER". **Virtual speed/distance** (flat road,
+  83 kg, CdA 0.32) in the FIT records + totals. Ride analysis at finish (`recorder::analyse`): NP,
+  TSS/intensity, best 5 s/1/5/20 min with personal bests vs earlier rides, base-watt suggestion
+  (ramp test, or 95 % of a 20 min above the current one), heart-rate zones (setting "Max heart
+  rate"; also colours the widget's HR). **Spin-down** (gear view, FTMS op 0x13 + Fitness Machine
+  Status 0x2ADA; untested on the Direto). **Power match**: with a power meter, the ERG target is
+  scaled (±15 %) so the meter reads the target. Start view: this week's totals + streak, and
+  **today's plan** first (website: "Add to plan" on a workout, "Coming up" list; `GET/POST
+  /api/plan`, synced to `server-plan.json` with the workouts). The csv header carries `# ftp=`,
+  `# test=`, `# maxhr=`.
 - Look (2026-12-07): **Bare HUD** (direction C of `design/restyle.html`): no panels, white text and
   thin lines straight on the film, IBM Plex (OFL; bundled in `app/ui/fonts/`, installed on the Pi).
   Readability comes from a thin dark outline under the glyphs (`-webkit-text-stroke` +
@@ -261,7 +279,8 @@ WattForge didn't help, restarting XWayland did. Suspect: sway left half-way in a
 touches (start -> Finish -> bike works). Recovery without a session restart: WattForge OS quick panel ->
 "WattForge: Restart" (`POST /api/wattforge/restart`: saves the grab list to `~/wf-stuck/`, waits 1 s,
 `pkill -x Xwayland`; sway respawns it, start.sh restarts WattForge in ~2 s, Chromium keeps playing).
-Pi helpers in `~/wftest/`: `seq.py x,y,wait ...` (taps from one virtual touchscreen), `probe.sh` (do bike
+Pi helpers in `~/wftest/`: `sudo -n python3 seq.py x,y,wait ...` (taps from one virtual touchscreen;
+needs sudo since the touch corrector's uinput rule went), `probe.sh` (do bike
 taps still toggle the panel?), `fresh.sh` (restart greetd, wait for the corner), `xiraw.py` (XI2 raw
 events), screenshots with `grim` (WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/1000).
 More helpers: `wfrestart.sh [VAR=value ...]` (restart WattForge under `wfloop.sh`, a copy of

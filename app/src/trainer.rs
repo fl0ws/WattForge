@@ -14,6 +14,8 @@ pub trait Trainer: Send {
     fn set_target(&mut self, watts: f64);
     /// Advance by `dt` seconds and return the latest readings.
     fn tick(&mut self, dt: f64) -> Sample;
+    /// ERG on (the trainer holds the target) or off (a flat road: the rider shifts).
+    fn set_erg(&mut self, _on: bool) {}
     /// Simulation only: whether the virtual rider pedals.
     fn set_pedaling(&mut self, _on: bool) {}
     fn pedaling(&self) -> Option<bool> {

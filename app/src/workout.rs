@@ -6,11 +6,44 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Block {
     /// Hold one level for `dur` seconds.
-    Steady { dur: u32, level: f64 },
+    Steady {
+        dur: u32,
+        level: f64,
+        #[serde(flatten)]
+        x: Extra,
+    },
     /// Change linearly from `from` to `to` over `dur` seconds.
-    Ramp { dur: u32, from: f64, to: f64 },
+    Ramp {
+        dur: u32,
+        from: f64,
+        to: f64,
+        #[serde(flatten)]
+        x: Extra,
+    },
     /// `count` x the inner blocks.
     Repeat { count: u32, blocks: Vec<Block> },
+}
+
+/// Optional extras of a block (from .zwo files or the editor).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Extra {
+    /// Cadence to aim at, rpm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<u32>,
+    /// ERG off: the trainer rides like a flat road and the rider sets the effort (sprints).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub free: bool,
+    /// Messages shown during the block, `at` seconds into it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text: Vec<Text>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Text {
+    pub at: u32,
+    pub msg: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,6 +53,9 @@ pub struct Workout {
     /// The author's notes (from the website); shown on the workout's details.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// "ramp" = the ramp test (ends when the rider can't hold it; suggests a base watt).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub test: String,
     pub blocks: Vec<Block>,
 }
 
@@ -30,6 +66,18 @@ pub struct Step {
     pub dur: f64,
     pub from: f64,
     pub to: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub free: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text: Vec<Text>,
+}
+
+impl Step {
+    pub fn flat(t0: f64, dur: f64, level: f64) -> Step {
+        Step { t0, dur, from: level, to: level, cadence: None, free: false, text: Vec::new() }
+    }
 }
 
 impl Step {
@@ -44,12 +92,12 @@ impl Workout {
         fn flatten(blocks: &[Block], out: &mut Vec<Step>, t: &mut f64) {
             for b in blocks {
                 match b {
-                    Block::Steady { dur, level } => {
-                        out.push(Step { t0: *t, dur: *dur as f64, from: *level, to: *level });
+                    Block::Steady { dur, level, x } => {
+                        out.push(Step { t0: *t, dur: *dur as f64, from: *level, to: *level, cadence: x.cadence, free: x.free, text: x.text.clone() });
                         *t += *dur as f64;
                     }
-                    Block::Ramp { dur, from, to } => {
-                        out.push(Step { t0: *t, dur: *dur as f64, from: *from, to: *to });
+                    Block::Ramp { dur, from, to, x } => {
+                        out.push(Step { t0: *t, dur: *dur as f64, from: *from, to: *to, cadence: x.cadence, free: x.free, text: x.text.clone() });
                         *t += *dur as f64;
                     }
                     Block::Repeat { count, blocks } => {
@@ -67,10 +115,10 @@ impl Workout {
 }
 
 fn steady(dur: u32, level: f64) -> Block {
-    Block::Steady { dur, level }
+    Block::Steady { dur, level, x: Extra::default() }
 }
 fn ramp(dur: u32, from: f64, to: f64) -> Block {
-    Block::Ramp { dur, from, to }
+    Block::Ramp { dur, from, to, x: Extra::default() }
 }
 fn repeat(count: u32, blocks: Vec<Block>) -> Block {
     Block::Repeat { count, blocks }
@@ -79,10 +127,12 @@ fn repeat(count: u32, blocks: Vec<Block>) -> Block {
 /// Built-in starter workouts (until the editor and imports exist).
 pub fn builtins() -> Vec<Workout> {
     vec![
+        ramp_test(),
         Workout {
             id: "threshold-builder".into(),
             name: "Threshold builder".into(),
             description: String::new(),
+            test: String::new(),
             blocks: vec![
                 ramp(300, 0.45, 0.75),
                 steady(180, 0.82),
@@ -96,6 +146,7 @@ pub fn builtins() -> Vec<Workout> {
             id: "over-unders".into(),
             name: "Over-unders 5×4".into(),
             description: String::new(),
+            test: String::new(),
             blocks: vec![
                 ramp(360, 0.45, 0.72),
                 repeat(5, vec![steady(240, 0.94), steady(90, 0.585)]),
@@ -106,6 +157,7 @@ pub fn builtins() -> Vec<Workout> {
             id: "rolling-hills".into(),
             name: "Rolling hills".into(),
             description: String::new(),
+            test: String::new(),
             blocks: vec![
                 ramp(300, 0.45, 0.68),
                 repeat(
@@ -119,12 +171,14 @@ pub fn builtins() -> Vec<Workout> {
             id: "endurance-60".into(),
             name: "Easy endurance 60′".into(),
             description: String::new(),
+            test: String::new(),
             blocks: vec![ramp(300, 0.45, 0.65), steady(3000, 0.68), ramp(300, 0.65, 0.42)],
         },
         Workout {
             id: "sprint-sharpener".into(),
             name: "Sprint sharpener".into(),
             description: String::new(),
+            test: String::new(),
             blocks: vec![
                 ramp(420, 0.45, 0.75),
                 repeat(6, vec![steady(20, 1.50), steady(160, 0.55)]),
@@ -133,6 +187,31 @@ pub fn builtins() -> Vec<Workout> {
             ],
         },
     ]
+}
+
+/// The ramp test: 5 min warm-up, then one minute steps, each ~20 W (for a 250 W rider) harder,
+/// until you can't hold it. 75 % of your best minute is your base watt.
+pub fn ramp_test() -> Workout {
+    let mut blocks = vec![steady(300, 0.45)];
+    let mut lvl = 0.5;
+    for i in 0..26 {
+        let mut b = steady(60, (lvl * 1000.0f64).round() / 1000.0);
+        if i == 0 {
+            if let Block::Steady { x, .. } = &mut b {
+                x.text.push(Text { at: 0, msg: "Ramp test: each minute gets harder. Keep going until you can't hold it.".into() });
+            }
+        }
+        blocks.push(b);
+        lvl += 0.08;
+    }
+    blocks.push(ramp(300, 0.5, 0.35));
+    Workout {
+        id: "ramp-test".into(),
+        name: "Ramp test (finds your base watt)".into(),
+        description: "Warm up for 5 minutes, then every minute gets a bit harder. Ride until you really can't keep the pedals turning: the test ends by itself when your cadence drops (or tap Skip block). Your base watt is 75 % of your best minute; the summary offers to use it.".into(),
+        test: "ramp".into(),
+        blocks,
+    }
 }
 
 /// Small deterministic PRNG (xorshift64*): the same seed gives the same workout, which is what
@@ -181,7 +260,7 @@ pub fn random(minutes: u32, seed: u64) -> Workout {
         };
         // Always recover a little after something hard.
         part.push(steady(rng.secs(60.0, 150.0), rng.range(0.52, 0.62)));
-        let dur: u32 = Workout { id: String::new(), name: String::new(), description: String::new(), blocks: part.clone() }
+        let dur: u32 = Workout { id: String::new(), name: String::new(), description: String::new(), test: String::new(), blocks: part.clone() }
             .steps()
             .iter()
             .map(|s| s.dur as u32)
@@ -195,7 +274,7 @@ pub fn random(minutes: u32, seed: u64) -> Workout {
         blocks.extend(part);
     }
     blocks.push(ramp(cool, 0.65, 0.40));
-    Workout { id: "random".into(), name: format!("Random {minutes}′"), description: String::new(), blocks }
+    Workout { id: "random".into(), name: format!("Random {minutes}′"), description: String::new(), test: String::new(), blocks }
 }
 
 #[cfg(test)]

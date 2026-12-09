@@ -61,6 +61,7 @@ const KINDS = {
 };
 const TILES = ['trainer', 'hr', 'cad', 'power'];
 const OPTIONAL = { hr: 'heart-rate strap', power: 'power meter' };
+let nextPick = null; // a start-view tile tapped: show its devices when the gear view opens
 let pick = null; // the tile whose devices are listed below the tiles
 let live = {};
 
@@ -126,6 +127,20 @@ function gearTiles() {
   return `<div class="tiles">${TILES.map(gearTile).join('')}</div>${gearPicker(pick)}`;
 }
 
+/** Small status tiles for the start view: see at a glance what's connected, tap one to fix it. */
+function miniTiles() {
+  if (!gear) return '';
+  return `<div class="minitiles">${TILES.map((kind) => {
+    const s = gear[kind], state = gearState(kind);
+    const lost = s.link === 'lost' || (kind === 'cad' && s.fromTrainer && gear.trainer.link === 'lost');
+    const status = state === 'ok' ? '✓ Connected' : state === 'wait' ? `<span class="spin"></span>${lost ? 'Reconnecting…' : 'Connecting…'}`
+      : kind === 'trainer' || kind === 'cad' ? 'Tap to connect' : 'Optional';
+    const opt = state === 'off' && OPTIONAL[kind] ? ' opt' : '';
+    return `<button class="mtile ${state}${opt}" data-act="gearpick" data-arg="${kind}"><span class="ti">${ICON[kind]}</span>
+      <span class="mt"><b>${KINDS[kind].title}</b><small>${status}</small></span></button>`;
+  }).join('')}</div>`;
+}
+
 function updateLive() {
   let any = false;
   for (const kind of Object.keys(KINDS)) {
@@ -133,6 +148,63 @@ function updateLive() {
     if (el) { put(el, 'textContent', liveText(kind)); any = true; }
   }
   if (any && DIRTY) repaint();
+}
+
+// ---------- spin-down calibration ----------
+
+let cal = null, calTimer = 0;
+async function pollCal() {
+  clearTimeout(calTimer);
+  const c = await invoke('calibration');
+  if (c && cal) { const changed = JSON.stringify(c) !== JSON.stringify(cal); cal = c; if (changed) render(); }
+  if (cal && ['asking', 'speedup', 'stop'].includes(cal.state)) calTimer = setTimeout(pollCal, 500);
+}
+
+function calBlock() {
+  if (!gear || gear.trainer.link !== 'ok') return '';
+  if (!cal || !cal.state) {
+    return `<div class="row" style="margin-top:12px"><div class="tx">Calibrate the trainer<small>Spin-down: makes the watts more accurate. Every few weeks, or after moving the trainer. Takes a minute.</small></div>${btn('calibrate', 'Start', 'small-btn')}</div>`;
+  }
+  const msg = {
+    asking: '<span class="spin"></span>Asking the trainer…',
+    speedup: `Pedal hard: get above <b>${Math.round(cal.high)} km/h</b> (now ${Math.round(cal.speed || 0)} km/h).`,
+    stop: '<b>Stop pedalling</b> and let the wheel run down by itself.',
+    done: '✓ Calibrated.',
+    failed: `Didn't work: ${esc(cal.error || '')}`,
+  }[cal.state] || '';
+  const end = ['done', 'failed'].includes(cal.state) ? btn('cal-close', 'OK', 'small-btn') : '';
+  return `<div class="row cal" style="margin-top:12px"><div class="tx">Calibrating<small>${msg}</small></div>${end}</div>`;
+}
+
+// ---------- summary blocks ----------
+
+const LEN = { 5: '5 s', 60: '1 min', 300: '5 min', 1200: '20 min' };
+function bestsBlock(r) {
+  if (!r.best || !r.best.length) return '';
+  return `<div class="label">Best efforts</div><div class="stats wide tight">${r.best.map((b) =>
+    `<div class="stat${b.pb ? ' pb' : ''}"><b class="num">${b.watts} W</b><span>${LEN[b.secs] || b.secs + ' s'}${b.pb ? ' · Best ever' : ''}</span></div>`).join('')}</div>`;
+}
+
+function ftpBlock(r) {
+  if (!r.ftpSuggest) return '';
+  const used = (r.ftpWhy || '').endsWith(':used');
+  const why = r.ftpWhy.startsWith('ramp') ? `Ramp test: your best minute was ${Math.round(r.ftpSuggest / 0.75)} W, so your base watt is about` : 'You held a strong 20 minutes: your base watt looks more like';
+  if (used) return `<p class="status ok">✓ Your base watt is now ${r.ftpSuggest} W</p>`;
+  return `<div class="row suggest"><div class="tx">${why} <b>${r.ftpSuggest} W</b><small>Now ${Math.round(data.ftp)} W. Every workout follows your base watt.</small></div>${btn('useftp', `Use ${r.ftpSuggest} W`, 'small-btn primary-btn', `data-arg="${r.id}" data-kind="${r.ftpSuggest}"`)}</div>`;
+}
+
+const HRZ = ['#9aa3ad', '#4aa3ff', '#2fd380', '#ffa628', '#ff4f63'];
+function zonesBlock(r) {
+  const z = r.hrZones || [];
+  const sum = z.reduce((a, b) => a + b, 0);
+  if (!sum) return '';
+  return `<div class="label">Heart-rate zones</div><div class="zones">${z.map((s, i) => `<div class="zt"><span>Zone ${i + 1}</span>
+    <div class="bar"><i style="width:${(s / sum * 100).toFixed(1)}%;background:${HRZ[i]}"></i></div><b>${mmss(s)}</b></div>`).join('')}</div>`;
+}
+
+function hm(s) {
+  s = Math.round(s || 0);
+  return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')} h`;
 }
 
 function ftpPicker(value) {
@@ -171,7 +243,7 @@ const VIEWS = {
   gear() {
     return `${header('Your gear', view.riding ? 'ride' : 'start')}
       <p class="sub">Connected gear reconnects by itself whenever it drops. Tap a tile to see its devices: retry right now, or wake a different one and tap it to switch.</p>
-      ${gearTiles()}${btn('close', 'Done', 'opt primary go')}`;
+      ${gearTiles()}${calBlock()}${btn('close', 'Done', 'opt primary go')}`;
   },
 
   start() {
@@ -184,7 +256,12 @@ const VIEWS = {
     } else if (last.startsWith('random:')) {
       again = btn('start', `<span>Again: a new random ${+last.slice(7)} min<small>Same length, new workout</small></span><span class="arrow">→</span>`, 'opt', `data-kind="random" data-arg="${+last.slice(7)}"`);
     }
-    return `${header(LOGO)}
+    const wk = d.week || {};
+    const week = wk.rides ? `<p class="week">This week: <b>${wk.rides} ride${wk.rides === 1 ? '' : 's'}</b> · ${hm(wk.secs)} · ${wk.km} km · ${wk.kj} kJ${wk.tss ? ` · load ${wk.tss}` : ''}${wk.streak > 1 ? ` · <b class="streak">${wk.streak} weeks in a row</b>` : ''}</p>` : '';
+    const localDay = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const planned = (d.plan || []).filter((p) => p.day === localDay).map((p) => d.workouts.find((w) => w.id === p.workout)).filter(Boolean);
+    const plan = planned.map((w) => btn('start', `<span>Today's plan: ${esc(w.name)}<small>${Math.round(w.total / 60)} min · at ${Math.round(w.difficulty * 100)} %</small></span><span class="arrow">→</span>`, 'opt primary', `data-kind="workout" data-arg="${w.id}"`)).join('');
+    return `${header(LOGO)}${week}${plan ? `<div style="margin-bottom:8px">${plan}</div>` : ''}
       ${btn('start', `<span>Free ride<small>Starts at ${Math.round(d.freeWatts)} W · + / − as you go</small></span><span class="arrow">→</span>`, 'opt primary', 'data-kind="free"')}
       ${again ? `<div style="margin-top:8px">${again}</div>` : ''}
       <div class="label">Random workout</div>
@@ -193,7 +270,8 @@ const VIEWS = {
         ${btn('go', '<span>All workouts</span><span class="arrow">→</span>', 'opt', 'data-arg="workouts"')}
         ${btn('go', '<span>Rides</span><span class="arrow">→</span>', 'opt', 'data-arg="rides"')}
         ${btn('go', '<span>Settings</span><span class="arrow">→</span>', 'opt', 'data-arg="settings"')}
-      </div>`;
+      </div>
+      <div class="label">Your gear</div>${miniTiles()}`;
   },
 
   workouts() {
@@ -248,6 +326,7 @@ const VIEWS = {
       ${btn('size', `<span id="rsize"></span>`, 'opt')}
       <div class="row" style="margin-top:8px"><div class="tx" id="radjl"></div>
         ${btn('adj', '−', 'adj', 'data-arg="-1"')}<span class="val num" id="radj"></span>${btn('adj', '+', 'adj', 'data-arg="1"')}</div>
+      ${s.mode === 'workout' ? `<div class="twobtn">${btn('skip', '<span id="rskip">Skip block</span>', 'opt')}${btn('extend', '+1 min', 'opt', 'id="rext"')}</div>` : ''}
       <div style="margin-top:8px">
         ${btn('go', '<span>Gear<small id="rgear"></small></span><span class="arrow">→</span>', 'opt', 'data-arg="gear"')}
         ${btn('go', '<span>Settings<small>Pop-ups, auto-pause, base watt, Strava</small></span><span class="arrow">→</span>', 'opt', 'data-arg="settings"')}
@@ -274,6 +353,10 @@ const VIEWS = {
         ${btn('peek', '', 'toggle' + (d.peek ? ' on' : ''))}</div>
       <div class="row"><div class="tx">Stronger shadow<small>For bright films: darker shadow and a soft dark patch behind the widgets' numbers.</small></div>
         ${btn('shadow', '', 'toggle' + (d.strongShadow ? ' on' : ''))}</div>
+      <div class="row"><div class="tx">Ease off at low cadence<small>Pedalling below 55 rpm for a few seconds lowers the target until you spin faster again, so ERG doesn't grind you to a stop.</small></div>
+        ${btn('guard', '', 'toggle' + (d.cadenceGuard ? ' on' : ''))}</div>
+      <div class="row"><div class="tx">Max heart rate<small>For heart-rate zones in the widget and ride summary. ${d.maxHr ? '' : 'Off: tap + to set it.'}</small></div>
+        ${btn('maxhr', '−', 'adj', 'data-arg="-1"')}<span class="val num">${d.maxHr || 'Off'}</span>${btn('maxhr', '+', 'adj', 'data-arg="1"')}</div>
       <div class="row"><div class="tx">Auto-pause<small>When you stop pedalling for…</small></div>
         <div class="seg">${ap.map(([v, l]) => btn('autopause', l, d.autoPause === v ? 'on' : '', `data-arg="${v}"`)).join('')}</div></div>
       <div class="row"><div class="tx">Base watt<small>About the hardest you could hold for an hour</small></div>
@@ -282,7 +365,6 @@ const VIEWS = {
       ${strava}
       ${server}
       <div style="margin-top:8px">
-        ${btn('go', '<span>Gear</span><span class="arrow">→</span>', 'opt', 'data-arg="gear"')}
         ${btn('go', '<span>Rides</span><span class="arrow">→</span>', 'opt', 'data-arg="rides"')}
         ${btn('reset-layout', '<span>Put the widgets back in their places</span>', 'opt')}
         ${btn('quit', '<span>Quit WattForge</span>', 'opt danger')}
@@ -306,8 +388,11 @@ const VIEWS = {
       : `Save puts it in ${esc(sv.name)}'s account.`;
     return `${header(r.movingS ? 'Nice ride!' : 'Ride over', summaryFrom)}
       <p class="sub">${esc(r.name)} · ${when(r.start)}</p>
-      <div class="stats">${stat(mmss(r.movingS), 'Time')}${stat(r.avgPower != null ? r.avgPower + ' W' : null, 'Avg power')}${stat(Math.round(r.kj), 'kJ')}
-        ${stat(r.maxPower != null ? r.maxPower + ' W' : null, 'Max power')}${stat(r.avgHr, 'Avg HR')}${stat(r.avgCadence, 'Avg rpm')}</div>
+      <div class="stats wide tight">${stat(mmss(r.movingS), 'Time')}${stat(r.distanceKm ? r.distanceKm.toFixed(1) + ' km' : null, 'Distance')}
+        ${stat(r.avgPower != null ? r.avgPower + ' W' : null, 'Avg power')}${stat(r.np != null ? r.np + ' W' : null, 'Normalized')}
+        ${stat(Math.round(r.kj), 'kJ')}${stat(r.tss != null ? `${Math.round(r.tss)}<small> · ${Math.round(r.intensity * 100)} %</small>` : null, 'Load · intensity')}
+        ${stat(r.avgHr != null ? `${r.avgHr}<small> / ${r.maxHr}</small>` : null, 'Avg / max HR')}${stat(r.avgCadence, 'Avg rpm')}</div>
+      ${bestsBlock(r)}${ftpBlock(r)}${zonesBlock(r)}
       <div class="trace" id="trace">${traceSvg(r.id)}</div>
       ${stravaBlock(r)}
       <div class="twobtn">${btn('discard', discardArmed ? 'Tap again to delete' : 'Delete', `opt danger${discardArmed ? ' armed' : ''}`, `data-arg="${r.id}"`)}
@@ -376,11 +461,11 @@ async function render(reload = false) {
   if (v !== shownView) {
     if (v === 'setup') { setupStep = 1; ftpDraft = data.ftp; }
     if (v !== 'settings') note = '';
-    pick = null;
+    pick = nextPick; nextPick = null;
   }
   shownView = v;
   const scroll = document.querySelector('.scroll')?.scrollTop || 0;
-  $('root').classList.toggle('wide', ['workout', 'connect', 'gear'].includes(v) || (v === 'setup' && setupStep === 1));
+  $('root').classList.toggle('wide', ['workout', 'connect', 'gear', 'summary'].includes(v) || (v === 'setup' && setupStep === 1));
   $('body').innerHTML = (VIEWS[v] || VIEWS.start)();
   const sc = document.querySelector('.scroll');
   if (sc) sc.scrollTop = scroll;
@@ -405,6 +490,11 @@ function updateRide(s) {
   $('radj').textContent = s.mode === 'free' ? Math.round(s.stepTarget) : `${Math.round(s.diff * 100)}%`;
   const lost = gear && ['trainer', 'hr'].filter((k) => gear[k].chosen && gear[k].link === 'lost');
   $('rgear').textContent = lost && lost.length ? `${lost.map((k) => k === 'hr' ? 'Heart rate' : 'Trainer').join(', ')}: reconnecting…` : 'All connected';
+  if ($('rskip')) {
+    const testing = s.test === 'ramp' && !s.testDone;
+    put($('rskip'), 'textContent', testing ? 'End the test' : 'Skip block');
+    $('rext').style.display = testing ? 'none' : '';
+  }
   if ($('rpedal')) { $('rpedal').classList.toggle('on', !!s.pedaling); $('rpedal').textContent = s.pedaling ? 'Pedalling' : 'Stopped'; }
 }
 
@@ -426,6 +516,7 @@ const ACT = {
   retry: (a, kind) => invoke('gear_retry', { kind }),
   cad: (a) => invoke('gear_cadence', { fromTrainer: a === 'trainer' }),
   pick: (a) => { pick = a; render(); },
+  gearpick: (a) => { nextPick = a; invoke('panel', { view: 'gear' }); },
   forget: (a) => invoke('gear_forget', { kind: a }),
   'setup-next': () => { setupStep = 2; render(); },
   ftp: (a) => { ftpDraft = Math.max(50, Math.min(600, ftpDraft + +a)); render(); },
@@ -444,6 +535,13 @@ const ACT = {
   pedal: () => invoke('sim_pedal', { on: !(ride && ride.pedaling) }),
   drop: (a, kind) => invoke('sim_drop', { kind }),
   shadow: async () => { await invoke('set_settings', { strongShadow: !data.strongShadow }); render(true); },
+  guard: async () => { await invoke('set_settings', { cadenceGuard: !data.cadenceGuard }); render(true); },
+  maxhr: async (a) => { const v = data.maxHr ? data.maxHr + +a : 185; await invoke('set_settings', { maxHr: v < 100 ? 0 : v }); render(true); },
+  skip: () => invoke('skip_block'),
+  extend: () => invoke('extend_block', { secs: 60 }),
+  useftp: async (a, kind) => { await invoke('use_ftp', { id: a, watts: +kind }); render(true); },
+  calibrate: async () => { cal = { state: 'asking' }; render(); if (!(await invoke('calibrate'))) { cal = { state: 'failed', error: 'Needs a Bluetooth trainer.' }; render(); return; } pollCal(); },
+  'cal-close': () => { cal = null; render(); },
   peek: async () => { await invoke('set_settings', { peek: !data.peek }); render(true); },
   autopause: async (a) => { await invoke('set_settings', { autoPause: +a }); render(true); },
   setftp: async (a) => { await invoke('set_settings', { ftp: data.ftp + +a }); render(true); },
@@ -513,7 +611,7 @@ listen('gear', ({ payload }) => {
 });
 listen('live', ({ payload }) => { live = payload; updateLive(); });
 listen('ride', ({ payload }) => {
-  const nameChanged = ride && ride.name !== payload.name;
+  const nameChanged = ride && (ride.name !== payload.name || ride.mode !== payload.mode);
   ride = payload;
   if (view.panel === 'ride') { if (nameChanged) render(); else updateRide(payload); repaint(); }
 });

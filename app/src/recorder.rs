@@ -44,6 +44,47 @@ pub struct Ride {
     pub strava: Upload,
     /// Sent to the rider's account on their WattForge server (`activity_id` unused).
     pub server: Upload,
+    /// Virtual distance (flat road at the ridden power), km.
+    pub distance_km: f64,
+    pub np: Option<u16>,
+    /// Training load (TSS: an hour at base watt = 100) and intensity (NP / base watt).
+    pub tss: Option<f64>,
+    pub intensity: Option<f64>,
+    /// Best average power over 5 s, 1, 5 and 20 min; `pb` = better than any earlier ride.
+    pub best: Vec<Best>,
+    /// Base watt during the ride.
+    pub ftp: Option<f64>,
+    /// A new base watt this ride points to (ramp test result, or a strong 20 min).
+    pub ftp_suggest: Option<u16>,
+    /// "ramp" | "20min"
+    pub ftp_why: String,
+    /// Seconds in each heart-rate zone (Z1..Z5) when the rider set a max heart rate.
+    pub hr_zones: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Best {
+    pub secs: u32,
+    pub watts: u16,
+    pub pb: bool,
+}
+
+/// What the recorder needs to know about the ride besides the seconds.
+#[derive(Clone, Debug, Default)]
+pub struct Meta {
+    pub ftp: f64,
+    /// "ramp" for the ramp test.
+    pub test: String,
+    pub max_hr: Option<u8>,
+}
+
+pub const BEST_SECS: [u32; 4] = [5, 60, 300, 1200];
+
+/// Heart-rate zones as fractions of max HR: Z1 < 60 %, Z2 < 70 %, Z3 < 80 %, Z4 < 90 %, Z5 above.
+pub fn hr_zone(hr: u8, max: u8) -> usize {
+    let f = hr as f64 / max.max(1) as f64;
+    [0.6, 0.7, 0.8, 0.9].iter().position(|&z| f < z).unwrap_or(4)
 }
 
 pub struct Recorder {
@@ -55,7 +96,7 @@ pub struct Recorder {
 }
 
 /// 2026-12-06 18:42:05 UTC -> "20261206-184205"
-fn stamp(unix: i64) -> String {
+pub(crate) fn stamp(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
     let secs = unix.rem_euclid(86_400);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
@@ -72,12 +113,19 @@ fn stamp(unix: i64) -> String {
 }
 
 impl Recorder {
-    pub fn start(dir: &Path, name: &str, unix: i64) -> std::io::Result<Recorder> {
+    pub fn start(dir: &Path, name: &str, unix: i64, meta: &Meta) -> std::io::Result<Recorder> {
         fs::create_dir_all(dir)?;
         let id = stamp(unix);
         let mut file = OpenOptions::new().create(true).append(true).open(dir.join(format!("{id}.csv")))?;
         writeln!(file, "# wattforge ride v1")?;
         writeln!(file, "# name={}", name.replace('\n', " "))?;
+        writeln!(file, "# ftp={}", meta.ftp)?;
+        if !meta.test.is_empty() {
+            writeln!(file, "# test={}", meta.test)?;
+        }
+        if let Some(m) = meta.max_hr {
+            writeln!(file, "# maxhr={m}")?;
+        }
         writeln!(file, "unix,power,cadence,hr,paused")?;
         file.flush()?;
         Ok(Recorder { dir: dir.to_path_buf(), id, file, last_unix: 0, unsynced: 0 })
@@ -116,12 +164,29 @@ impl Recorder {
 }
 
 fn read_csv(path: &Path) -> std::io::Result<(String, Vec<Rec>)> {
+    read_csv_meta(path).map(|(n, r, _)| (n, r))
+}
+
+fn read_csv_meta(path: &Path) -> std::io::Result<(String, Vec<Rec>, Meta)> {
     let mut name = String::from("Ride");
+    let mut meta = Meta::default();
     let mut recs = Vec::new();
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
         if let Some(n) = line.strip_prefix("# name=") {
             name = n.to_string();
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("# ftp=") {
+            meta.ftp = v.trim().parse().unwrap_or(0.0);
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("# test=") {
+            meta.test = v.trim().to_string();
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("# maxhr=") {
+            meta.max_hr = v.trim().parse().ok();
             continue;
         }
         let f: Vec<&str> = line.split(',').collect();
@@ -137,12 +202,12 @@ fn read_csv(path: &Path) -> std::io::Result<(String, Vec<Rec>)> {
             paused: f[4].trim() == "1",
         });
     }
-    Ok((name, recs))
+    Ok((name, recs, meta))
 }
 
 fn finalize(dir: &Path, id: &str, recovered: bool) -> std::io::Result<Option<Ride>> {
     let csv = dir.join(format!("{id}.csv"));
-    let (name, recs) = read_csv(&csv)?;
+    let (name, recs, meta) = read_csv_meta(&csv)?;
     if recs.is_empty() { // nothing at all; a ride never pedalled (all paused) still gets a summary
         fs::remove_file(&csv)?;
         return Ok(None);
@@ -164,9 +229,60 @@ fn finalize(dir: &Path, id: &str, recovered: bool) -> std::io::Result<Option<Rid
         recovered,
         strava: Upload::default(),
         server: Upload::default(),
+        ..Default::default()
     };
+    let ride = analyse(dir, ride, &recs, &meta);
     save(dir, &ride)?;
     Ok(Some(ride))
+}
+
+/// Distance, load, best efforts (+ personal bests against earlier rides), a base-watt suggestion
+/// and heart-rate zones.
+fn analyse(dir: &Path, mut ride: Ride, recs: &[Rec], meta: &Meta) -> Ride {
+    ride.distance_km = (fit::distance_m(recs) / 10.0).round() / 100.0;
+    ride.np = fit::normalized_power(recs);
+    let ftp = (meta.ftp > 0.0).then_some(meta.ftp);
+    ride.ftp = ftp;
+    if let (Some(np), Some(ftp)) = (ride.np, ftp) {
+        let i = np as f64 / ftp;
+        ride.intensity = Some((i * 100.0).round() / 100.0);
+        ride.tss = Some((ride.moving_s as f64 * i * i / 36.0).round());
+    }
+    let earlier: Vec<Ride> = list(dir).into_iter().filter(|r| r.id != ride.id).collect();
+    ride.best = BEST_SECS
+        .iter()
+        .filter_map(|&secs| {
+            let watts = fit::best_power(recs, secs as usize)?;
+            let before = earlier.iter().filter_map(|r| r.best.iter().find(|b| b.secs == secs)).map(|b| b.watts).max();
+            Some(Best { secs, watts, pb: watts > 0 && before.is_some_and(|b| watts > b) })
+        })
+        .collect();
+    let best = |s: usize| fit::best_power(recs, s).map(f64::from);
+    if meta.test == "ramp" {
+        // Ramp test: 75 % of the best minute.
+        if let Some(m) = best(60).filter(|&m| m > 50.0) {
+            ride.ftp_suggest = Some((m * 0.75).round() as u16);
+            ride.ftp_why = "ramp".into();
+        }
+    } else if let (Some(b20), Some(ftp)) = (best(1200), ftp) {
+        // A strong 20 minutes: 95 % of it is above the current base watt.
+        if b20 * 0.95 >= ftp + 3.0 {
+            ride.ftp_suggest = Some((b20 * 0.95).round() as u16);
+            ride.ftp_why = "20min".into();
+        }
+    }
+    if let Some(max) = meta.max_hr {
+        let mut z = vec![0u32; 5];
+        for r in recs.iter().filter(|r| !r.paused) {
+            if let Some(hr) = r.hr.filter(|&h| h > 0) {
+                z[hr_zone(hr, max)] += 1;
+            }
+        }
+        if z.iter().any(|&s| s > 0) {
+            ride.hr_zones = z;
+        }
+    }
+    ride
 }
 
 pub fn save(dir: &Path, ride: &Ride) -> std::io::Result<()> {
@@ -275,7 +391,7 @@ mod tests {
     fn records_finishes_and_recovers() {
         let dir = tmpdir("rec");
         let t0 = 1_796_582_525;
-        let mut r = Recorder::start(&dir, "Free ride", t0).unwrap();
+        let mut r = Recorder::start(&dir, "Free ride", t0, &Meta { ftp: 200.0, ..Default::default() }).unwrap();
         for i in 0..120 {
             r.sample(t0 + i, Some(200.0), Some(90.0), if i < 60 { Some(130.0) } else { None }, i >= 100);
             r.sample(t0 + i, Some(999.0), None, None, false); // same second: ignored
@@ -286,7 +402,7 @@ mod tests {
         assert_eq!(list(&dir), vec![ride.clone()]);
 
         // A ride cut off mid-line by a crash.
-        let mut r = Recorder::start(&dir, "Crashed", t0 + 3600).unwrap();
+        let mut r = Recorder::start(&dir, "Crashed", t0 + 3600, &Meta { ftp: 200.0, ..Default::default() }).unwrap();
         for i in 0..30 {
             r.sample(t0 + 3600 + i, Some(150.0), Some(85.0), None, false);
         }
@@ -300,7 +416,7 @@ mod tests {
         assert_eq!(list(&dir)[0].id, id, "newest first");
 
         // Never pedalled: nothing kept.
-        let r = Recorder::start(&dir, "Nothing", t0 + 7200).unwrap();
+        let r = Recorder::start(&dir, "Nothing", t0 + 7200, &Meta { ftp: 200.0, ..Default::default() }).unwrap();
         assert_eq!(r.finish().unwrap(), None);
         assert_eq!(list(&dir).len(), 2);
 

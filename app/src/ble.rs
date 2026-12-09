@@ -27,6 +27,7 @@ const FTMS: Uuid = uuid_from_u16(0x1826);
 const BIKE_DATA: Uuid = uuid_from_u16(0x2AD2);
 const POWER_RANGE: Uuid = uuid_from_u16(0x2AD8);
 const CONTROL_POINT: Uuid = uuid_from_u16(0x2AD9);
+const MACHINE_STATUS: Uuid = uuid_from_u16(0x2ADA);
 const HR: Uuid = uuid_from_u16(0x180D);
 const HR_MEASUREMENT: Uuid = uuid_from_u16(0x2A37);
 const CSC: Uuid = uuid_from_u16(0x1816);
@@ -38,6 +39,8 @@ const CP_MEASUREMENT: Uuid = uuid_from_u16(0x2A63);
 const OP_REQUEST_CONTROL: u8 = 0x00;
 const OP_SET_TARGET_POWER: u8 = 0x05;
 const OP_START: u8 = 0x07;
+const OP_SIM_PARAMS: u8 = 0x11;
+const OP_SPIN_DOWN: u8 = 0x13;
 const OP_RESPONSE: u8 = 0x80;
 const RESULT_NOT_PERMITTED: u8 = 0x05;
 
@@ -59,6 +62,20 @@ pub struct Live {
     pub hr: f64,
     /// A separate power meter's watts while one is connected; it replaces the trainer's reading.
     pub meter: Option<f64>,
+    /// Trainer's wheel speed, km/h (for the spin-down).
+    pub speed: f64,
+}
+
+/// Spin-down calibration, as the gear screen shows it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cal {
+    /// "" | "asking" | "speedup" (pedal above `high` km/h) | "stop" (stop pedalling) | "done" | "failed"
+    pub state: String,
+    pub low: f64,
+    pub high: f64,
+    pub speed: f64,
+    pub error: String,
 }
 
 pub struct Shared {
@@ -68,6 +85,10 @@ pub struct Shared {
     target: AtomicU64,
     /// Cadence from a separate sensor instead of the trainer.
     sensor_cadence: AtomicBool,
+    /// False = a block with ERG off: the trainer rides like a flat road and the rider shifts.
+    erg: AtomicBool,
+    cal_request: AtomicBool,
+    cal: Mutex<Cal>,
 }
 
 impl Shared {
@@ -107,6 +128,9 @@ impl Ble {
             live: Mutex::new(Live::default()),
             target: AtomicU64::new(f64::NAN.to_bits()),
             sensor_cadence: AtomicBool::new(false),
+            erg: AtomicBool::new(true),
+            cal_request: AtomicBool::new(false),
+            cal: Mutex::new(Cal::default()),
         });
         let (cmd, cmd_rx) = tmpsc::unbounded_channel();
         let (ev_tx, events) = mpsc::channel();
@@ -140,6 +164,18 @@ impl Ble {
         let _ = self.cmd.send(w);
     }
 
+    /// Start a spin-down calibration on the trainer.
+    pub fn calibrate(&self) {
+        *self.shared.cal.lock().unwrap() = Cal { state: "asking".into(), ..Default::default() };
+        self.shared.cal_request.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cal(&self) -> Cal {
+        let mut c = self.shared.cal.lock().unwrap().clone();
+        c.speed = self.live().speed;
+        c
+    }
+
     pub fn live(&self) -> Live {
         *self.shared.live.lock().unwrap()
     }
@@ -171,6 +207,10 @@ impl Trainer for BleTrainer {
 
     fn set_target(&mut self, watts: f64) {
         self.shared.target.store(watts.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_erg(&mut self, on: bool) {
+        self.shared.erg.store(on, Ordering::Relaxed);
     }
 
     fn tick(&mut self, _dt: f64) -> Sample {
@@ -411,24 +451,53 @@ async fn run_device(kind: Kind, p: &Peripheral, id: &str, shared: &Shared, ev: &
             };
             timed("subscribe bike data", p.subscribe(&data)).await?;
             timed("subscribe control point", p.subscribe(&cp)).await?;
+            if let Ok(ms) = find(MACHINE_STATUS) {
+                let _ = timed("subscribe status", p.subscribe(&ms)).await;
+            }
             timed("request control", p.write(&cp, &[OP_REQUEST_CONTROL], WriteType::WithResponse)).await?;
             timed("start", p.write(&cp, &[OP_START], WriteType::WithResponse)).await?;
             let _ = ev.send(Event::Up(kind, id.to_string()));
             eprintln!("[bluetooth] trainer {id} connected (power range {min_w}..{max_w} W)");
             let mut sent: Option<i16> = None;
             let mut sent_at = Instant::now() - TARGET_EVERY;
+            let mut sim_sent = false;
+            // Power match: with a power meter, steer the trainer so the meter reads the target.
+            let mut ratio = 1.0f64;
             loop {
                 tokio::select! {
                     n = notes.next() => {
                         let Some(n) = n else { return Ok(()) };
-                        if n.uuid == BIKE_DATA {
+                        if n.uuid == MACHINE_STATUS {
+                            // 0x14 = spin-down status: 2 success, 3 error, 4 stop pedalling
+                            if let [0x14, st, ..] = n.value[..] {
+                                let mut c = shared.cal.lock().unwrap();
+                                match st {
+                                    0x02 => c.state = "done".into(),
+                                    0x03 => { c.state = "failed".into(); c.error = "The trainer said the spin-down failed: try again.".into(); }
+                                    0x04 => c.state = "stop".into(),
+                                    _ => {}
+                                }
+                            }
+                        } else if n.uuid == BIKE_DATA {
                             let b = bike_data(&n.value);
                             shared.live(|l| {
                                 if let Some(w) = b.power { l.power = w.max(0.0); }
                                 if let Some(c) = b.cadence { l.trainer_cadence = c; }
+                                if let Some(s) = b.speed { l.speed = s; }
                             });
                         } else if n.uuid == CONTROL_POINT {
-                            if let [OP_RESPONSE, op, result, ..] = n.value[..] {
+                            if let [OP_RESPONSE, OP_SPIN_DOWN, result, ..] = n.value[..] {
+                                let mut c = shared.cal.lock().unwrap();
+                                if result == 0x01 {
+                                    c.low = u16_at(&n.value, 3).map_or(0.0, |v| v as f64 / 100.0);
+                                    c.high = u16_at(&n.value, 5).map_or(0.0, |v| v as f64 / 100.0);
+                                    c.state = "speedup".into();
+                                } else {
+                                    c.state = "failed".into();
+                                    c.error = "This trainer doesn't take a spin-down from apps (many calibrate by themselves).".into();
+                                }
+                                sent = None;
+                            } else if let [OP_RESPONSE, op, result, ..] = n.value[..] {
                                 if result != 0x01 {
                                     eprintln!("[bluetooth] trainer said {result:#04x} to op {op:#04x}");
                                 }
@@ -447,11 +516,40 @@ async fn run_device(kind: Kind, p: &Peripheral, id: &str, shared: &Shared, ev: &
                                 return Ok(());
                             }
                         }
+                        if shared.cal_request.swap(false, Ordering::Relaxed) {
+                            let _ = p.write(&cp, &[OP_REQUEST_CONTROL], WriteType::WithResponse).await;
+                            if let Err(e) = timed("spin-down", p.write(&cp, &[OP_SPIN_DOWN, 0x01], WriteType::WithResponse)).await {
+                                let mut c = shared.cal.lock().unwrap();
+                                c.state = "failed".into();
+                                c.error = e;
+                            }
+                        }
+                        if matches!(shared.cal.lock().unwrap().state.as_str(), "asking" | "speedup" | "stop") {
+                            continue; // the trainer runs the spin-down: no targets meanwhile
+                        }
                         let t = shared.target();
                         if t.is_nan() {
                             continue; // no ride has asked for a target yet: leave the trainer alone
                         }
-                        let w = (t.round() as i64).clamp(min_w as i64, max_w as i64) as i16;
+                        if !shared.erg.load(Ordering::Relaxed) {
+                            // ERG off: a flat road (wind 0, grade 0 %, Crr 0.004, CdA 0.51); the rider shifts.
+                            if !sim_sent {
+                                let _ = timed("flat road", p.write(&cp, &[OP_SIM_PARAMS, 0, 0, 0, 0, 40, 51], WriteType::WithResponse)).await;
+                                sim_sent = true;
+                                sent = None;
+                            }
+                            continue;
+                        }
+                        sim_sent = false;
+                        let l = *shared.live.lock().unwrap();
+                        if let Some(m) = l.meter {
+                            if t > 50.0 && m > 30.0 && l.power > 30.0 {
+                                ratio = (ratio * 0.98 + 0.02 * (l.power / m)).clamp(0.85, 1.15);
+                            }
+                        } else {
+                            ratio = 1.0;
+                        }
+                        let w = ((t * ratio).round() as i64).clamp(min_w as i64, max_w as i64) as i16;
                         if sent != Some(w) && sent_at.elapsed() >= TARGET_EVERY {
                             let [lo, hi] = w.to_le_bytes();
                             timed("set target", p.write(&cp, &[OP_SET_TARGET_POWER, lo, hi], WriteType::WithResponse)).await?;
@@ -556,6 +654,7 @@ fn i16_at(v: &[u8], i: usize) -> Option<i16> {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct BikeData {
+    pub speed: Option<f64>,
     pub power: Option<f64>,
     pub cadence: Option<f64>,
 }
@@ -567,7 +666,8 @@ pub fn bike_data(v: &[u8]) -> BikeData {
     let Some(flags) = u16_at(v, 0) else { return out };
     let mut i = 2;
     if flags & 0x0001 == 0 {
-        i += 2; // instantaneous speed (present when "more data" is 0)
+        out.speed = u16_at(v, i).map(|s| s as f64 / 100.0); // km/h (present when "more data" is 0)
+        i += 2;
     }
     if flags & 0x0002 != 0 {
         i += 2; // average speed
@@ -655,7 +755,7 @@ mod tests {
         // flags: cadence (0x04) + power (0x40); speed present (more data = 0)
         // speed 30.00 km/h = 3000, cadence 90 rpm = 180, power 250 W
         let v = [0x44, 0x00, 0xB8, 0x0B, 0xB4, 0x00, 0xFA, 0x00];
-        assert_eq!(bike_data(&v), BikeData { power: Some(250.0), cadence: Some(90.0) });
+        assert_eq!(bike_data(&v), BikeData { speed: bike_data(&v).speed, power: Some(250.0), cadence: Some(90.0) });
     }
 
     #[test]
@@ -668,12 +768,12 @@ mod tests {
         v.extend([0x01, 0x02, 0x03]); // distance
         v.extend([0x05, 0x00]); // resistance
         v.extend((-3i16).to_le_bytes()); // power (signed)
-        assert_eq!(bike_data(&v), BikeData { power: Some(-3.0), cadence: Some(80.0) });
+        assert_eq!(bike_data(&v), BikeData { speed: bike_data(&v).speed, power: Some(-3.0), cadence: Some(80.0) });
     }
 
     #[test]
     fn bike_data_split_and_short_packets() {
-        assert_eq!(bike_data(&[0x00, 0x00, 0x10, 0x00]), BikeData::default(), "speed only");
+        assert_eq!(bike_data(&[0x00, 0x00, 0x10, 0x00]), BikeData { speed: Some(0.16), ..Default::default() }, "speed only");
         assert_eq!(bike_data(&[0x44]), BikeData::default(), "too short");
         assert_eq!(bike_data(&[0x44, 0x00, 0xB8, 0x0B, 0xB4]).power, None, "cut off");
     }

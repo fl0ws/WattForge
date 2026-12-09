@@ -44,7 +44,7 @@ const ZWO = `<?xml version="1.0"?>
   <workout>
     <Warmup Duration="600" PowerLow="0.40" PowerHigh="0.75"/>
     <SteadyState Duration="120" Power="0.6"><textevent timeoffset="10" message="Ready?"/></SteadyState>
-    <IntervalsT Repeat="3" OnDuration="600" OffDuration="300" OnPower="0.9" OffPower="0.55"/>
+    <IntervalsT Repeat="3" OnDuration="600" OffDuration="300" OnPower="0.9" OffPower="0.55" Cadence="95" CadenceResting="85"/>
     <FreeRide Duration="300" FlatRoad="1"/>
     <Cooldown Duration="300" PowerLow="0.65" PowerHigh="0.4"/>
   </workout>
@@ -56,9 +56,9 @@ test('zwo import', () => {
   assert.equal(w.description, 'Three blocks & a cooldown');
   assert.deepEqual(w.blocks, [
     { type: 'ramp', dur: 600, from: 0.4, to: 0.75 },
-    { type: 'steady', dur: 120, level: 0.6 },
-    { type: 'repeat', count: 3, blocks: [{ type: 'steady', dur: 600, level: 0.9 }, { type: 'steady', dur: 300, level: 0.55 }] },
-    { type: 'steady', dur: 300, level: 0.6 },
+    { type: 'steady', dur: 120, level: 0.6, text: [{ at: 10, msg: 'Ready?' }] },
+    { type: 'repeat', count: 3, blocks: [{ type: 'steady', dur: 600, level: 0.9, cadence: 95 }, { type: 'steady', dur: 300, level: 0.55, cadence: 85 }] },
+    { type: 'steady', dur: 300, level: 0.6, free: true },
     { type: 'ramp', dur: 300, from: 0.65, to: 0.4 },
   ]);
   assert.equal(w.notes.length, 1, 'mentions the free ride');
