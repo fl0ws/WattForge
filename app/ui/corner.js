@@ -78,5 +78,4 @@ listen('ride', ({ payload }) => {
   renderMini(payload);
   if (DIRTY) repaint();
 });
-invoke('gear').then((g) => { gear = g; render(); });
-invoke('view');
+ready().then(async () => { gear = await invoke('gear'); render(); invoke('view'); });

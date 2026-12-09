@@ -10,7 +10,9 @@
 //! - searching finds devices; the first one of a kind connects by itself;
 //! - tapping another one switches to it;
 //! - a dropped device is retried on its own until it's back ("retry now" skips the wait);
-//! - cadence comes from the trainer unless the rider picks a separate sensor.
+//! - cadence comes from the trainer unless the rider picks a separate sensor;
+//! - a power meter is optional and only connects when tapped (it could be a neighbour's pedals);
+//!   while connected its watts replace the trainer's (the trainer still does ERG).
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +25,7 @@ pub enum Kind {
     Trainer,
     Hr,
     Cad,
+    Power,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             "trainer" => Some(Kind::Trainer),
             "hr" => Some(Kind::Hr),
             "cad" => Some(Kind::Cad),
+            "power" => Some(Kind::Power),
             _ => None,
         }
     }
@@ -79,6 +83,7 @@ pub struct Remembered {
     pub hr: Option<Device>,
     pub cad: Option<Device>,
     pub cad_from_trainer: bool,
+    pub power: Option<Device>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -90,6 +95,7 @@ pub struct GearSnapshot {
     pub trainer: Slot,
     pub hr: Slot,
     pub cad: Slot,
+    pub power: Slot,
 }
 
 enum Event {
@@ -107,7 +113,7 @@ pub struct Gear {
     /// None = simulated radio.
     ble: Option<Ble>,
     retry: u32,
-    slots: [Slot; 3],
+    slots: [Slot; 4],
     searching: bool,
     clock: f64,
     pending: Vec<(f64, Event)>,
@@ -127,7 +133,7 @@ impl Gear {
                 eprintln!("[gear] Bluetooth");
                 // Devices remembered from the simulated radio can't be found over Bluetooth.
                 let real = |d: &Option<Device>| d.clone().filter(|d| !d.id.starts_with("sim-"));
-                let r = Remembered { trainer: real(&r.trainer), hr: real(&r.hr), cad: real(&r.cad), ..r.clone() };
+                let r = Remembered { trainer: real(&r.trainer), hr: real(&r.hr), cad: real(&r.cad), power: real(&r.power), ..r.clone() };
                 let mut g = Self::with_radio(Some(ble), &r);
                 g.sync();
                 g
@@ -146,7 +152,7 @@ impl Gear {
     fn with_radio(ble: Option<Ble>, r: &Remembered) -> Self {
         let sim = ble.is_none();
         let mut g = Gear { ble, retry: 0, slots: Default::default(), searching: false, clock: 0.0, pending: Vec::new(), changed: true };
-        for (kind, dev, delay) in [(Kind::Trainer, &r.trainer, 1.2), (Kind::Hr, &r.hr, 2.0), (Kind::Cad, &r.cad, 2.4)] {
+        for (kind, dev, delay) in [(Kind::Trainer, &r.trainer, 1.2), (Kind::Hr, &r.hr, 2.0), (Kind::Cad, &r.cad, 2.4), (Kind::Power, &r.power, 2.8)] {
             if let Some(d) = dev {
                 let s = &mut g.slots[kind.i()];
                 s.found.push(Found { id: d.id.clone(), name: d.name.clone(), bars: 3 });
@@ -176,7 +182,7 @@ impl Gear {
             let s = &self.slots[k.i()];
             if k == Kind::Cad && s.from_trainer { None } else { s.chosen.as_ref().map(|d| d.id.clone()) }
         };
-        b.want(ble::Want { search: self.searching, ids: [id(Kind::Trainer), id(Kind::Hr), id(Kind::Cad)], retry: self.retry });
+        b.want(ble::Want { search: self.searching, ids: [id(Kind::Trainer), id(Kind::Hr), id(Kind::Cad), id(Kind::Power)], retry: self.retry });
     }
 
     pub fn remembered(&self) -> Remembered {
@@ -186,6 +192,7 @@ impl Gear {
             hr: dev(Kind::Hr),
             cad: if self.slots[Kind::Cad.i()].from_trainer { None } else { dev(Kind::Cad) },
             cad_from_trainer: self.slots[Kind::Cad.i()].from_trainer,
+            power: dev(Kind::Power),
         }
     }
 
@@ -195,6 +202,11 @@ impl Gear {
             return self.slots[Kind::Trainer.i()].link;
         }
         s.link
+    }
+
+    /// Bluetooth readings per device (the trainer's own watts and a power meter's, apart).
+    pub fn live(&self) -> Option<ble::Live> {
+        self.ble.as_ref().map(|b| b.live())
     }
 
     pub fn trainer_ok(&self) -> bool {
@@ -208,7 +220,7 @@ impl Gear {
     /// Any chosen device that is not connected right now.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn lost(&self) -> Vec<Kind> {
-        [Kind::Trainer, Kind::Hr, Kind::Cad].into_iter().filter(|&k| self.link(k) == Some(Link::Lost)).collect()
+        [Kind::Trainer, Kind::Hr, Kind::Cad, Kind::Power].into_iter().filter(|&k| self.link(k) == Some(Link::Lost)).collect()
     }
 
     fn after(&mut self, s: f64, e: Event) {
@@ -236,6 +248,20 @@ impl Gear {
         if !self.slots[Kind::Cad.i()].from_trainer {
             self.after(3.0, Event::Found(Kind::Cad, Found { id: "sim-cad".into(), name: "Simulated cadence sensor".into(), bars: 2 }));
         }
+        self.after(3.6, Event::Found(Kind::Power, Found { id: "sim-power".into(), name: "Simulated power pedals".into(), bars: 2 }));
+    }
+
+    /// Stop using a device of this kind (only optional ones: heart rate, power meter).
+    pub fn forget(&mut self, kind: Kind) {
+        if !matches!(kind, Kind::Hr | Kind::Power) {
+            return;
+        }
+        let s = &mut self.slots[kind.i()];
+        s.chosen = None;
+        s.link = None;
+        self.changed = true;
+        self.pending.retain(|(_, e)| !matches!(e, Event::Connected(k, _) if *k == kind));
+        self.sync();
     }
 
     /// Use this device (switching from another one if needed).
@@ -332,7 +358,8 @@ impl Gear {
                     s.found.push(f);
                     self.changed = true;
                     // The first one found connects by itself (it's usually the only one around).
-                    if s.chosen.is_none() {
+                    // Not a power meter: it changes the recorded watts, so the rider picks it.
+                    if s.chosen.is_none() && kind != Kind::Power {
                         self.choose(kind, &id);
                     }
                 }
@@ -377,6 +404,7 @@ impl Gear {
             trainer: self.slots[Kind::Trainer.i()].clone(),
             hr: self.slots[Kind::Hr.i()].clone(),
             cad,
+            power: self.slots[Kind::Power.i()].clone(),
         }
     }
 }
@@ -402,6 +430,12 @@ mod tests {
         assert_eq!(s.hr.found.len(), 2, "the neighbour's strap shows up too");
         assert_eq!(s.hr.chosen.unwrap().id, "sim-hr", "but the first one found is used");
         assert!(s.cad.from_trainer, "cadence comes from the trainer");
+        assert!(!s.power.found.is_empty() && s.power.chosen.is_none(), "a power meter waits for a tap");
+        g.choose(Kind::Power, "sim-power");
+        run(&mut g, 2.0);
+        assert_eq!(g.snapshot().power.link, Some(Link::Ok));
+        g.forget(Kind::Power);
+        assert!(g.snapshot().power.chosen.is_none() && g.remembered().power.is_none());
         assert_eq!(s.cad.link, Some(Link::Ok));
     }
 
@@ -412,6 +446,7 @@ mod tests {
             hr: Some(Device { id: "sim-hr".into(), name: "H".into() }),
             cad: None,
             cad_from_trainer: true,
+            power: None,
         };
         let mut g = Gear::simulated(&r);
         run(&mut g, 3.0);

@@ -143,7 +143,7 @@ fn read_csv(path: &Path) -> std::io::Result<(String, Vec<Rec>)> {
 fn finalize(dir: &Path, id: &str, recovered: bool) -> std::io::Result<Option<Ride>> {
     let csv = dir.join(format!("{id}.csv"));
     let (name, recs) = read_csv(&csv)?;
-    if !recs.iter().any(|r| !r.paused) {
+    if recs.is_empty() { // nothing at all; a ride never pedalled (all paused) still gets a summary
         fs::remove_file(&csv)?;
         return Ok(None);
     }

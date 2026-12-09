@@ -31,6 +31,8 @@ const HR: Uuid = uuid_from_u16(0x180D);
 const HR_MEASUREMENT: Uuid = uuid_from_u16(0x2A37);
 const CSC: Uuid = uuid_from_u16(0x1816);
 const CSC_MEASUREMENT: Uuid = uuid_from_u16(0x2A5B);
+const CP: Uuid = uuid_from_u16(0x1818);
+const CP_MEASUREMENT: Uuid = uuid_from_u16(0x2A63);
 
 /// FTMS control point op codes.
 const OP_REQUEST_CONTROL: u8 = 0x00;
@@ -55,6 +57,8 @@ pub struct Live {
     pub trainer_cadence: f64,
     pub sensor_cadence: f64,
     pub hr: f64,
+    /// A separate power meter's watts while one is connected; it replaces the trainer's reading.
+    pub meter: Option<f64>,
 }
 
 pub struct Shared {
@@ -79,7 +83,7 @@ impl Shared {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Want {
     pub search: bool,
-    pub ids: [Option<String>; 3],
+    pub ids: [Option<String>; 4],
     /// Bumped by "retry now": skip the wait before the next attempt.
     pub retry: u32,
 }
@@ -136,6 +140,10 @@ impl Ble {
         let _ = self.cmd.send(w);
     }
 
+    pub fn live(&self) -> Live {
+        *self.shared.live.lock().unwrap()
+    }
+
     pub fn events(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
@@ -168,7 +176,7 @@ impl Trainer for BleTrainer {
     fn tick(&mut self, _dt: f64) -> Sample {
         let l = *self.shared.live.lock().unwrap();
         let cadence = if self.shared.sensor_cadence.load(Ordering::Relaxed) { l.sensor_cadence } else { l.trainer_cadence };
-        Sample { power: l.power, cadence, hr: l.hr }
+        Sample { power: l.meter.unwrap_or(l.power), cadence, hr: l.hr }
     }
 }
 
@@ -190,12 +198,14 @@ fn bars(rssi: i16) -> u8 {
 }
 
 /// What a device is, from the services it advertises. A trainer often also advertises cadence or
-/// power services; it only counts as a trainer.
+/// power services; it only counts as a trainer. Power meters often advertise cadence too.
 fn kind_of(services: &[Uuid]) -> Option<Kind> {
     if services.contains(&FTMS) {
         Some(Kind::Trainer)
     } else if services.contains(&HR) {
         Some(Kind::Hr)
+    } else if services.contains(&CP) {
+        Some(Kind::Power)
     } else if services.contains(&CSC) {
         Some(Kind::Cad)
     } else {
@@ -203,7 +213,7 @@ fn kind_of(services: &[Uuid]) -> Option<Kind> {
     }
 }
 
-const KINDS: [Kind; 3] = [Kind::Trainer, Kind::Hr, Kind::Cad];
+const KINDS: [Kind; 4] = [Kind::Trainer, Kind::Hr, Kind::Cad, Kind::Power];
 
 async fn radio(adapter: Adapter, mut cmds: tmpsc::UnboundedReceiver<Want>, ev: mpsc::Sender<Event>, shared: Arc<Shared>) {
     let mut central = match adapter.events().await {
@@ -211,7 +221,7 @@ async fn radio(adapter: Adapter, mut cmds: tmpsc::UnboundedReceiver<Want>, ev: m
         Err(e) => return eprintln!("[bluetooth] no events: {e}"),
     };
     let mut want = Want::default();
-    let mut conns: [Option<Conn>; 3] = Default::default();
+    let mut conns: [Option<Conn>; 4] = Default::default();
     // Devices seen in range this session: address -> peripheral id.
     let mut seen: HashMap<String, PeripheralId> = HashMap::new();
     let mut addr_of: HashMap<PeripheralId, String> = HashMap::new();
@@ -280,7 +290,29 @@ async fn radio(adapter: Adapter, mut cmds: tmpsc::UnboundedReceiver<Want>, ev: m
                     ended(k, &id, &shared, &ev, &mut not_before);
                 }
             }
-            _ = tick.tick() => {}
+            _ = tick.tick() => {
+                // A device BlueZ still holds connected (WattForge crashed or was restarted) doesn't
+                // advertise, so a scan never finds it: take it from BlueZ's own list instead.
+                let missing = want.search || KINDS.iter().any(|&k| want.ids[k as usize].is_some() && conns[k as usize].is_none());
+                if missing {
+                    for p in adapter.peripherals().await.unwrap_or_default() {
+                        if conns.iter().flatten().any(|c| c.pid == p.id()) || !p.is_connected().await.unwrap_or(false) {
+                            continue;
+                        }
+                        let Ok(Some(props)) = p.properties().await else { continue };
+                        let Some(kind) = kind_of(&props.services) else { continue };
+                        let addr = props.address.to_string();
+                        addr_of.insert(p.id(), addr.clone());
+                        seen.insert(addr.clone(), p.id());
+                        if want.search && !announced.contains(&addr) {
+                            let name = props.local_name.or(props.advertisement_name).unwrap_or_else(|| addr.clone());
+                            announced.insert(addr.clone());
+                            eprintln!("[bluetooth] found {kind:?} {name:?} {addr} (already connected)");
+                            let _ = ev.send(Event::Found(kind, Found { id: addr, name, bars: 3 }));
+                        }
+                    }
+                }
+            }
         }
 
         // Reconcile: drop what's no longer wanted, connect what is wanted and in range.
@@ -318,7 +350,7 @@ async fn radio(adapter: Adapter, mut cmds: tmpsc::UnboundedReceiver<Want>, ev: m
         let need = want.search || KINDS.iter().any(|&k| want.ids[k as usize].is_some() && conns[k as usize].is_none());
         if need != scanning {
             let r = if need {
-                adapter.start_scan(ScanFilter { services: vec![FTMS, HR, CSC] }).await
+                adapter.start_scan(ScanFilter { services: vec![FTMS, HR, CSC, CP] }).await
             } else {
                 adapter.stop_scan().await
             };
@@ -345,6 +377,7 @@ fn clear_live(k: Kind, shared: &Shared) {
         }
         Kind::Hr => l.hr = 0.0,
         Kind::Cad => l.sensor_cadence = 0.0,
+        Kind::Power => l.meter = None,
     });
 }
 
@@ -483,6 +516,31 @@ async fn run_device(kind: Kind, p: &Peripheral, id: &str, shared: &Shared, ev: &
                 }
             }
         }
+        Kind::Power => {
+            timed("subscribe power", p.subscribe(&find(CP_MEASUREMENT)?)).await?;
+            shared.live(|l| l.meter = Some(0.0));
+            let _ = ev.send(Event::Up(kind, id.to_string()));
+            loop {
+                tokio::select! {
+                    n = notes.next() => {
+                        let Some(n) = n else { return Ok(()) };
+                        if n.uuid == CP_MEASUREMENT {
+                            if let Some(w) = cycling_power(&n.value) {
+                                shared.live(|l| l.meter = Some(w));
+                            }
+                        }
+                    }
+                    _ = check.tick() => {
+                        if last_check.elapsed() >= Duration::from_secs(2) {
+                            last_check = Instant::now();
+                            if !p.is_connected().await.unwrap_or(false) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -543,6 +601,11 @@ pub fn heart_rate(v: &[u8]) -> Option<f64> {
     let flags = *v.first()?;
     let bpm = if flags & 0x01 != 0 { u16_at(v, 1)? } else { *v.get(1)? as u16 };
     Some(bpm as f64)
+}
+
+/// Cycling Power Measurement (0x2A63): flags (u16), then instantaneous power (i16, watts).
+pub fn cycling_power(v: &[u8]) -> Option<f64> {
+    Some(i16_at(v, 2)?.max(0) as f64)
 }
 
 /// CSC Measurement (0x2A5B): cumulative crank revolutions and the time of the last one (1/1024 s).
@@ -647,10 +710,19 @@ mod tests {
     }
 
     #[test]
+    fn power_meter_watts() {
+        assert_eq!(cycling_power(&[0x20, 0x00, 0xFA, 0x00, 1, 2, 3, 4]), Some(250.0));
+        assert_eq!(cycling_power(&[0x00, 0x00, 0x2C, 0x01]), Some(300.0));
+        assert_eq!(cycling_power(&[0x00, 0x00, 0xFF, 0xFF]), Some(0.0), "never negative");
+        assert_eq!(cycling_power(&[0x00, 0x00, 0x05]), None);
+    }
+
+    #[test]
     fn device_kinds() {
         assert_eq!(kind_of(&[CSC, FTMS, uuid_from_u16(0x1818)]), Some(Kind::Trainer));
         assert_eq!(kind_of(&[HR]), Some(Kind::Hr));
         assert_eq!(kind_of(&[CSC]), Some(Kind::Cad));
+        assert_eq!(kind_of(&[CSC, CP]), Some(Kind::Power));
         assert_eq!(kind_of(&[uuid_from_u16(0x180F)]), None);
     }
 }

@@ -140,7 +140,7 @@ fn sync_widgets(app: &AppHandle, animate: bool) {
 fn open_panel(app: &AppHandle, view: Option<&str>) {
     let st = app.state::<AppState>();
     st.view.lock().unwrap().panel = view.map(str::to_string);
-    st.gear.lock().unwrap().search(matches!(view, Some("setup" | "gear")));
+    st.gear.lock().unwrap().search(matches!(view, Some("setup" | "gear" | "connect")));
     overlay::show(app, overlay::PANEL, view.is_some());
     emit_view(app);
     emit_gear(app);
@@ -170,6 +170,7 @@ fn panel_data(st: State<AppState>) -> Value {
             json!({
                 "id": w.id,
                 "name": w.name,
+                "description": w.description,
                 "total": steps.iter().map(|s| s.dur).sum::<f64>(),
                 "steps": steps,
                 "difficulty": c.difficulty.get(&w.id).copied().unwrap_or(1.0),
@@ -305,7 +306,11 @@ fn finish(app: AppHandle, st: State<AppState>) {
             emit_rides(&app);
             open_panel(&app, Some("summary"));
         }
-        None => open_panel(&app, None),
+        // Nothing recorded at all (finished within a second): say so instead of just closing.
+        None => {
+            st.view.lock().unwrap().summary = None;
+            open_panel(&app, Some("summary"));
+        }
     }
 }
 
@@ -409,6 +414,14 @@ fn gear_choose(app: AppHandle, st: State<AppState>, kind: String, id: String) {
 fn gear_retry(app: AppHandle, st: State<AppState>, kind: String) {
     if let Some(k) = Kind::parse(&kind) {
         st.gear.lock().unwrap().retry(k);
+    }
+    emit_gear(&app);
+}
+
+#[tauri::command]
+fn gear_forget(app: AppHandle, st: State<AppState>, kind: String) {
+    if let Some(k) = Kind::parse(&kind) {
+        st.gear.lock().unwrap().forget(k);
     }
     emit_gear(&app);
 }
@@ -529,13 +542,27 @@ fn server_upload(app: AppHandle, id: String) {
     send_to_server(&app, &id);
 }
 
-/// Summary -> Discard: the ride leaves the lists (its files go to `rides/.discarded/`).
+/// Summary -> Delete: the ride leaves the lists (its files go to `rides/.discarded/`, emptied
+/// after 30 days). `back`: the view to show next (the rides list when it was opened from there).
 #[tauri::command]
-fn ride_discard(app: AppHandle, st: State<AppState>, id: String) -> Result<(), String> {
+fn ride_discard(app: AppHandle, st: State<AppState>, id: String, back: Option<String>) -> Result<(), String> {
     recorder::discard(&st.rides_dir, &id).map_err(|e| e.to_string())?;
     emit_rides(&app);
-    open_panel(&app, None);
+    open_panel(&app, back.as_deref());
     Ok(())
+}
+
+/// Workout details: the difficulty to start at next time (the same number +/- changes in a ride).
+#[tauri::command]
+fn set_difficulty(st: State<AppState>, id: String, value: f64) {
+    remember(&st, Some((id, (value.clamp(0.5, 1.5) * 100.0).round() / 100.0)));
+}
+
+/// Rides list -> a ride: its summary.
+#[tauri::command]
+fn ride_view(app: AppHandle, st: State<AppState>, id: String) {
+    st.view.lock().unwrap().summary = Some(id);
+    open_panel(&app, Some("summary"));
 }
 
 /// The summary's power graph.
@@ -909,7 +936,23 @@ fn tick(app: &AppHandle, dt: f64) {
         (e.snapshot(), e.sample(), e.pause())
     };
     let riding = snap.mode != Mode::Idle;
-    if riding && pause != Pause::Waiting {
+    // The connection screen shows live readings twice a second, so you can see the gear works.
+    {
+        static L: AtomicU32 = AtomicU32::new(0);
+        let open = matches!(st.view.lock().unwrap().panel.as_deref(), Some("connect" | "gear" | "setup"));
+        if open && L.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
+            let (p, c, h) = sample;
+            // With a power meter the sample's watts are the meter's: show each device its own.
+            let (trainer, meter) = match st.gear.lock().unwrap().live() {
+                Some(l) => (p.map(|_| l.power), l.meter),
+                None => (p, p),
+            };
+            let _ = app.emit("live", json!({ "power": trainer, "meter": meter, "cadence": c, "hr": h }));
+        }
+    }
+    // Waiting for the first stroke counts as paused: every ride, even one never pedalled, ends
+    // with a summary the rider can save or delete.
+    if riding {
         if let Some(r) = st.recorder.lock().unwrap().as_mut() {
             r.sample(now_unix(), sample.0, sample.1, sample.2, pause != Pause::None);
         }
@@ -1002,8 +1045,9 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             panel_data, panel, bike, start, finish, toggle_pause, adjust, set_settings, look, setup_done, sim_pedal, quit,
-            gear, gear_choose, gear_retry, gear_cadence, sim_drop,
-            ride, strava_upload, server_upload, ride_discard, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
+            gear, gear_choose, gear_retry, gear_cadence, gear_forget, sim_drop,
+            ride, strava_upload, server_upload, ride_discard,
+            ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout
         ])
         .setup(|app| {
@@ -1041,9 +1085,9 @@ fn main() {
             }
             overlay::place_fixed(&handle);
             overlay::show(&handle, overlay::CORNER, true);
-            if setup {
-                open_panel(&handle, Some("setup"));
-            }
+            // Every start opens on the connection screen: what's connected and what isn't (known
+            // gear reconnects by itself meanwhile); Ride goes on to the start panel.
+            open_panel(&handle, Some(if setup { "setup" } else { "connect" }));
             {
                 let h = handle.clone();
                 std::thread::spawn(move || startup_housekeeping(&h));

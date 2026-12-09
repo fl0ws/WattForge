@@ -17,6 +17,9 @@ pub enum Block {
 pub struct Workout {
     pub id: String,
     pub name: String,
+    /// The author's notes (from the website); shown on the workout's details.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub blocks: Vec<Block>,
 }
 
@@ -79,6 +82,7 @@ pub fn builtins() -> Vec<Workout> {
         Workout {
             id: "threshold-builder".into(),
             name: "Threshold builder".into(),
+            description: String::new(),
             blocks: vec![
                 ramp(300, 0.45, 0.75),
                 steady(180, 0.82),
@@ -91,6 +95,7 @@ pub fn builtins() -> Vec<Workout> {
         Workout {
             id: "over-unders".into(),
             name: "Over-unders 5×4".into(),
+            description: String::new(),
             blocks: vec![
                 ramp(360, 0.45, 0.72),
                 repeat(5, vec![steady(240, 0.94), steady(90, 0.585)]),
@@ -100,6 +105,7 @@ pub fn builtins() -> Vec<Workout> {
         Workout {
             id: "rolling-hills".into(),
             name: "Rolling hills".into(),
+            description: String::new(),
             blocks: vec![
                 ramp(300, 0.45, 0.68),
                 repeat(
@@ -112,11 +118,13 @@ pub fn builtins() -> Vec<Workout> {
         Workout {
             id: "endurance-60".into(),
             name: "Easy endurance 60′".into(),
+            description: String::new(),
             blocks: vec![ramp(300, 0.45, 0.65), steady(3000, 0.68), ramp(300, 0.65, 0.42)],
         },
         Workout {
             id: "sprint-sharpener".into(),
             name: "Sprint sharpener".into(),
+            description: String::new(),
             blocks: vec![
                 ramp(420, 0.45, 0.75),
                 repeat(6, vec![steady(20, 1.50), steady(160, 0.55)]),
@@ -173,7 +181,7 @@ pub fn random(minutes: u32, seed: u64) -> Workout {
         };
         // Always recover a little after something hard.
         part.push(steady(rng.secs(60.0, 150.0), rng.range(0.52, 0.62)));
-        let dur: u32 = Workout { id: String::new(), name: String::new(), blocks: part.clone() }
+        let dur: u32 = Workout { id: String::new(), name: String::new(), description: String::new(), blocks: part.clone() }
             .steps()
             .iter()
             .map(|s| s.dur as u32)
@@ -187,7 +195,7 @@ pub fn random(minutes: u32, seed: u64) -> Workout {
         blocks.extend(part);
     }
     blocks.push(ramp(cool, 0.65, 0.40));
-    Workout { id: "random".into(), name: format!("Random {minutes}′"), blocks }
+    Workout { id: "random".into(), name: format!("Random {minutes}′"), description: String::new(), blocks }
 }
 
 #[cfg(test)]

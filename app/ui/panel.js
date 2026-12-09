@@ -9,7 +9,10 @@ let data = null;      // panel_data
 let gear = null;      // gear snapshot
 let ride = null;      // latest ride snapshot
 let stopArmed = false, stopTimer = null;  // Finish waits for a second tap
-let discardArmed = false, discardTimer = null;  // so does Discard on the summary
+let discardArmed = false, discardTimer = null;  // so does Delete on the summary
+let detailId = null;     // the workout shown in the details view
+let summaryFrom = null;  // 'rides' when the summary was opened from the rides list (Back / after Delete)
+let closeWhenSaved = null;  // ride id: Save was tapped, close the summary once it's in the account
 let trace = { id: null, pts: null };  // the summary's power graph
 
 const TRANSPORT = {
@@ -26,6 +29,7 @@ const ICON = {
   trainer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="16" r="4"/><circle cx="18" cy="16" r="4"/><path d="M6 16l4-8h5l3 8M10 8l2 8M9 5h3"/></svg>',
   hr: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>',
   cad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 12 L16.5 8"/></svg>',
+  power: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.5 2 5 13.5h6L10 22l9-12h-6.2z"/></svg>',
 };
 const pretty = (k) => k.replace(/ctrl/i, 'Ctrl').replace(/shift/i, 'Shift').replace(/Arrow|Key/, '').split('+')
   .map((p) => `<kbd>${esc(p[0].toUpperCase() + p.slice(1))}</kbd>`).join('+');
@@ -47,36 +51,88 @@ function header(title, backTo, bare = false) {
 }
 const LOGO = 'Watt<span>Forge</span>';
 
-function gearRows() {
+// ---------- gear: the connection screen (tiles + a picker for the tapped one) ----------
+
+const KINDS = {
+  trainer: { title: 'Trainer', unit: 'W', key: 'power', wake: 'Pedal a few strokes to wake it' },
+  hr: { title: 'Heart rate', unit: 'bpm', key: 'hr', wake: 'Put the strap on (wet the pads) or start HR broadcast on your watch' },
+  cad: { title: 'Cadence', unit: 'rpm', key: 'cadence', wake: 'Spin the crank to wake the sensor' },
+  power: { title: 'Power meter', unit: 'W', key: 'meter', wake: 'Spin the cranks to wake it' },
+};
+const TILES = ['trainer', 'hr', 'cad', 'power'];
+const OPTIONAL = { hr: 'heart-rate strap', power: 'power meter' };
+let pick = null; // the tile whose devices are listed below the tiles
+let live = {};
+
+// 'ok' | 'wait' (connecting / lost) | 'off' (nothing chosen)
+function gearState(kind) {
+  const s = gear[kind];
+  if (kind === 'cad' && s.fromTrainer) return gear.trainer.link === 'ok' ? 'ok' : gear.trainer.chosen ? 'wait' : 'off';
+  if (!s.chosen) return 'off';
+  return s.link === 'ok' ? 'ok' : 'wait';
+}
+
+function liveText(kind) {
+  const v = live[KINDS[kind].key];
+  return gearState(kind) === 'ok' && v != null ? String(Math.round(v)) : '–';
+}
+
+function gearTile(kind) {
+  const s = gear[kind], k = KINDS[kind], state = gearState(kind);
+  const fromTrainer = kind === 'cad' && s.fromTrainer;
+  let name, status;
+  if (state === 'ok') { name = fromTrainer ? 'From the trainer' : s.chosen.name; status = '✓ Connected'; }
+  else if (state === 'wait') {
+    name = fromTrainer ? 'From the trainer' : s.chosen.name;
+    status = `<span class="spin"></span>${s.link === 'lost' || (fromTrainer && gear.trainer.link === 'lost') ? 'Reconnecting…' : 'Connecting…'}`;
+  } else {
+    name = s.found.length ? `${s.found.length} found` : kind === 'trainer' ? 'Not connected' : 'Optional';
+    status = s.found.length ? 'Tap to pick yours' : 'Tap to find';
+  }
+  return `<button class="tile ${state}${pick === kind ? ' picked' : ''}" data-act="pick" data-arg="${kind}">
+    <div class="tt"><span class="ti">${ICON[kind]}</span>${k.title}</div>
+    <div class="tv num"><span id="lv-${kind}">${liveText(kind)}</span><small>${k.unit}</small></div>
+    <div class="tn">${esc(name)}</div><div class="ts">${status}</div></button>`;
+}
+
+function gearPicker(kind) {
+  const s = gear[kind], k = KINDS[kind];
+  const fromTrainer = kind === 'cad' && s.fromTrainer;
+  let hint, found = '';
+  if (fromTrainer) {
+    hint = gear.trainer.link === 'ok' ? 'Your trainer measures cadence: nothing to do.' : 'Comes from the trainer: back when the trainer is.';
+    found = btn('cad', 'Use a separate sensor instead', 'link', 'data-arg="sensor"');
+  } else {
+    if (!s.chosen) hint = gear.searching ? `<span class="spin"></span>${k.wake}. Tap it when it shows up.` : 'Not set up';
+    else if (s.link === 'ok') hint = s.found.length > 1 ? 'Connected. Not yours? Tap the right one.' : 'Connected.';
+    else if (s.link === 'lost') hint = '<span class="spin"></span>Lost the connection, trying again… Is it awake? Tap it to retry now.';
+    else hint = `<span class="spin"></span>Connecting… ${k.wake}.`;
+    found = s.found.map((f) => {
+      const sel = s.chosen && s.chosen.id === f.id;
+      const st = !sel ? '' : s.link === 'ok' ? '✓ Connected' : s.link === 'lost' ? 'Reconnecting…' : 'Connecting…';
+      const bars = `<span class="bars">${[1, 2, 3].map((n) => `<i class="${n <= f.bars ? 'on' : ''}"></i>`).join('')}</span>`;
+      return `<button class="chip ${sel ? 'sel ' + (s.link || '') : ''}" data-act="${sel && s.link === 'lost' ? 'retry' : 'choose'}" data-kind="${kind}" data-arg="${esc(f.id)}">${bars}${esc(f.name)}<span class="st">${st}</span></button>`;
+    }).join('');
+    if (kind === 'cad' && gear.trainer.link === 'ok') found += btn('cad', 'Use the trainer’s cadence', 'link', 'data-arg="trainer"');
+    if (OPTIONAL[kind] && s.chosen) found += btn('forget', kind === 'power' ? 'Use the trainer’s power instead' : `Don’t use a ${OPTIONAL[kind]}`, 'link', `data-arg="${kind}"`);
+  }
+  const about = kind === 'power' ? '<div class="about">Optional: pedals or a crank that measure power. While one is connected, its watts are shown and recorded instead of the trainer’s (the trainer still sets the resistance).</div>' : '';
+  return `<div class="picker"><div class="gn">${k.title}</div>${about}<div class="gh">${hint}</div><div class="found">${found}</div></div>`;
+}
+
+function gearTiles() {
   if (!gear) return '';
-  const row = (kind, title, tag, wake) => {
-    const s = gear[kind];
-    const fromTrainer = kind === 'cad' && s.fromTrainer;
-    const cls = s.link === 'ok' && (s.chosen || fromTrainer) ? 'ok' : s.link === 'lost' ? 'bad' : '';
-    let hint, found = '';
-    if (fromTrainer) {
-      hint = s.link === 'ok' ? 'Your trainer measures it: nothing to do.' : 'Comes from the trainer: back when the trainer is.';
-      found = btn('cad', 'Use a separate sensor instead', 'link', 'data-arg="sensor"');
-    } else {
-      if (!s.chosen) hint = gear.searching ? `<span class="spin"></span>${wake}` : 'Not set up';
-      else if (s.link === 'ok') hint = s.found.length > 1 ? 'Connected. Not yours? Tap the right one.' : 'Connected.';
-      else if (s.link === 'lost') hint = '<span class="spin"></span>Lost the connection, trying again… Is it awake? Tap it to retry now.';
-      else hint = '<span class="spin"></span>Connecting…';
-      found = s.found.map((f) => {
-        const sel = s.chosen && s.chosen.id === f.id;
-        const st = !sel ? '' : s.link === 'ok' ? '✓ Connected' : s.link === 'lost' ? 'Reconnecting…' : 'Connecting…';
-        const bars = `<span class="bars">${[1, 2, 3].map((k) => `<i class="${k <= f.bars ? 'on' : ''}"></i>`).join('')}</span>`;
-        return `<button class="chip ${sel ? 'sel ' + (s.link || '') : ''}" data-act="${sel && s.link === 'lost' ? 'retry' : 'choose'}" data-kind="${kind}" data-arg="${esc(f.id)}">${bars}${esc(f.name)}<span class="st">${st}</span></button>`;
-      }).join('');
-      if (kind === 'cad' && gear.trainer.link === 'ok') found += btn('cad', 'Use the trainer’s cadence', 'link', 'data-arg="trainer"');
-    }
-    return `<div class="gear ${cls}"><div class="gi">${ICON[kind]}</div>
-      <div class="gn">${title} <span class="tag">${tag}</span></div><div class="gh">${hint}</div>
-      <div class="found">${found}</div></div>`;
-  };
-  return row('trainer', 'Smart trainer', 'needed', 'Pedal a few strokes to wake it')
-    + row('hr', 'Heart rate', 'optional', 'Put the strap on (wet the pads) or start HR broadcast on your watch')
-    + row('cad', 'Cadence', 'optional', 'Spin the crank to wake the sensor');
+  if (!pick) pick = ['trainer', 'hr', 'cad'].find((k) => gearState(k) !== 'ok') || 'trainer';
+  return `<div class="tiles">${TILES.map(gearTile).join('')}</div>${gearPicker(pick)}`;
+}
+
+function updateLive() {
+  let any = false;
+  for (const kind of Object.keys(KINDS)) {
+    const el = $(`lv-${kind}`);
+    if (el) { put(el, 'textContent', liveText(kind)); any = true; }
+  }
+  if (any && DIRTY) repaint();
 }
 
 function ftpPicker(value) {
@@ -86,12 +142,21 @@ function ftpPicker(value) {
 }
 
 const VIEWS = {
+  connect() {
+    const ok = gear && gearState('trainer') === 'ok';
+    return `${header(LOGO)}<h3>Your gear</h3>
+      ${gearTiles()}
+      <div class="ready ${ok ? 'ok' : ''}"><span>${ok ? 'You’re ready to ride!' : gear && gear.trainer.chosen ? '<span class="spin"></span>Waiting for the trainer…' : 'Connect your trainer to ride'}</span>
+      ${btn('go', 'Ride →', 'opt primary go', `data-arg="start"${ok ? '' : ' disabled'}`)}</div>
+      ${gear && gear.simulated ? '<p class="note">No Bluetooth on this computer: these are simulated devices</p>' : ''}`;
+  },
+
   setup() {
     if (setupStep === 1) {
       const ok = gear && gear.trainer.link === 'ok';
       return `${header(LOGO, null, true)}<h3>Connect your gear</h3>
         <p class="sub">Already looking. Wake each device and it pops up here; if it's the only one around, it connects by itself.</p>
-        ${gearRows()}
+        ${gearTiles()}
         ${btn('setup-next', ok ? 'Continue →' : 'Waiting for the trainer…', 'opt primary go', ok ? '' : 'disabled')}
         <p class="note">Step 1 of 2${gear && gear.simulated ? ' · no Bluetooth on this computer: these are simulated devices' : ''}</p>`;
     }
@@ -105,8 +170,8 @@ const VIEWS = {
 
   gear() {
     return `${header('Your gear', view.riding ? 'ride' : 'start')}
-      <p class="sub">Connected gear reconnects by itself whenever it drops. Tap a device to retry right now, or wake a different one and tap it to switch.</p>
-      ${gearRows()}${btn('close', 'Done', 'opt primary go')}`;
+      <p class="sub">Connected gear reconnects by itself whenever it drops. Tap a tile to see its devices: retry right now, or wake a different one and tap it to switch.</p>
+      ${gearTiles()}${btn('close', 'Done', 'opt primary go')}`;
   },
 
   start() {
@@ -138,8 +203,37 @@ const VIEWS = {
         `<path d="M${x(s.t0)},30 L${x(s.t0)},${y(s.from)} L${x(s.t0 + s.dur) + 0.4},${y(s.to)} L${x(s.t0 + s.dur) + 0.4},30 Z" fill="${zc((s.from + s.to) / 2 * w.difficulty)}"/>`).join('')}</svg>`;
     };
     return `${header('Workouts', 'start')}<div class="scroll">${data.workouts.map((w) =>
-      btn('start', `<span class="name">${esc(w.name)}${w.fav ? ' <span class="own fav">★</span>' : w.own ? ' <span class="own">yours</span>' : ''}</span><span class="meta">${Math.round(w.total / 60)} min${w.difficulty !== 1 ? ` · ${Math.round(w.difficulty * 100)} %` : ''}</span>${prof(w)}`,
-        'card', `data-kind="workout" data-arg="${w.id}"`)).join('')}</div>`;
+      btn('detail', `<span class="name">${esc(w.name)}${w.fav ? ' <span class="own fav">★</span>' : w.own ? ' <span class="own">yours</span>' : ''}</span><span class="meta">${Math.round(w.total / 60)} min${w.difficulty !== 1 ? ` · ${Math.round(w.difficulty * 100)} %` : ''}</span>${prof(w)}`,
+        'card', `data-arg="${w.id}"`)).join('')}</div>`;
+  },
+
+  /** A workout's details (wide panel): the profile at your watts, stats, difficulty, Start. */
+  workout() {
+    const w = data.workouts.find((x) => x.id === detailId);
+    if (!w) return VIEWS.workouts();
+    const d = w.difficulty, ftp = data.ftp;
+    const mean = (s) => (s.from + s.to) / 2 * d;
+    const work = w.steps.reduce((a, s) => a + mean(s) * s.dur, 0);
+    const top = Math.max(1.3, ...w.steps.map((s) => Math.max(s.from, s.to) * d)) * 1.08;
+    const W = 700, H = 150, x = (t) => (t / w.total) * W, y = (f) => H - (f / top) * H;
+    const path = w.steps.map((s) => `<path d="M${x(s.t0)},${H} L${x(s.t0)},${y(s.from * d)} L${x(s.t0 + s.dur) + 0.4},${y(s.to * d)} L${x(s.t0 + s.dur) + 0.4},${H} Z" fill="${zc(mean(s))}"/>`).join('');
+    const zoneT = [0, 0, 0, 0, 0];
+    w.steps.forEach((s) => { zoneT[zoneOf(mean(s))] += s.dur; });
+    const NAMES = ['Easy', 'Steady', 'Tempo', 'Threshold', 'Very hard'];
+    const zones = zoneT.map((t, i) => t ? `<div class="zt"><span>${NAMES[i]}</span><div class="bar"><i style="background:var(${ZONES[i]});width:${Math.max(2, t / w.total * 100)}%"></i></div><b class="num">${mmss(t)}</b></div>` : '').join('');
+    const stat = (v, l) => `<div class="stat"><b class="num">${v}</b><span>${l}</span></div>`;
+    const maxW = Math.round(Math.max(...w.steps.map((s) => Math.max(s.from, s.to))) * d * ftp);
+    return `${header(`${esc(w.name)}${w.fav ? ' <span class="own fav">★</span>' : ''}`, 'workouts')}
+      ${w.description ? `<p class="sub desc">${esc(w.description)}</p>` : ''}
+      <div class="bigprof"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <line x1="0" x2="${W}" y1="${y(1)}" y2="${y(1)}" stroke="rgba(255,255,255,0.35)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>${path}</svg>
+        <span class="lbl" style="top:calc(${y(1) / H * 100}% - 18px)">${Math.round(ftp)} W (base)</span>
+        <div class="tl"><span>0:00</span><span>${mmss(w.total / 2)}</span><span>${mmss(w.total)}</span></div></div>
+      <div class="stats wide">${stat(mmss(w.total), 'Length')}${stat(Math.round(work / w.total * ftp) + ' W', 'Average')}${stat(maxW + ' W', 'Hardest')}${stat(Math.round(work * ftp / 1000), 'kJ')}</div>
+      <div class="zones">${zones}</div>
+      <div class="row"><div class="tx">Difficulty<small>Scales every block; remembered for this workout</small></div>
+        ${btn('diff', '−', 'adj', 'data-arg="-1"')}<span class="val num">${Math.round(d * 100)} %</span>${btn('diff', '+', 'adj', 'data-arg="1"')}</div>
+      ${btn('start', '<span>Start</span><span class="arrow">→</span>', 'opt primary go', `data-kind="workout" data-arg="${w.id}"`)}`;
   },
 
   ride() {
@@ -201,29 +295,34 @@ const VIEWS = {
     const r = data.rides.find((x) => x.id === view.summary);
     if (!r) return `${header('Ride over')}<p class="sub">Nothing was recorded.</p>${btn('close', 'Done', 'opt primary go')}`;
     const stat = (v, l) => `<div class="stat"><b class="num">${v ?? '--'}</b><span>${l}</span></div>`;
-    return `${header('Nice ride!')}
+    const sv = data.server, u = r.server;
+    const save = !sv.connected ? btn('keep', 'Save', 'opt primary', `data-arg="${r.id}"`)
+      : u.status === 'done' ? btn('keep', '✓ Saved · Close', 'opt', `data-arg="${r.id}"`)
+      : u.status === 'uploading' ? btn('keep', '<span class="spin"></span>Saving…', 'opt primary', 'disabled')
+      : btn('save', u.status === 'error' ? 'Try again' : 'Save', 'opt primary', `data-arg="${r.id}"`);
+    const where = !sv.connected ? 'Save keeps it on this device. Connect your account in Settings to keep rides there.'
+      : u.status === 'done' ? `In ${esc(sv.name)}'s account. Delete only removes it from this device.`
+      : u.status === 'error' ? `Didn't save to your account: ${esc(u.error)}`
+      : `Save puts it in ${esc(sv.name)}'s account.`;
+    return `${header(r.movingS ? 'Nice ride!' : 'Ride over', summaryFrom)}
       <p class="sub">${esc(r.name)} · ${when(r.start)}</p>
       <div class="stats">${stat(mmss(r.movingS), 'Time')}${stat(r.avgPower != null ? r.avgPower + ' W' : null, 'Avg power')}${stat(Math.round(r.kj), 'kJ')}
         ${stat(r.maxPower != null ? r.maxPower + ' W' : null, 'Max power')}${stat(r.avgHr, 'Avg HR')}${stat(r.avgCadence, 'Avg rpm')}</div>
       <div class="trace" id="trace">${traceSvg(r.id)}</div>
-      ${serverBlock(r)}
       ${stravaBlock(r)}
-      <div class="twobtn">${btn('discard', discardArmed ? 'Tap again' : 'Discard', `opt danger${discardArmed ? ' armed' : ''}`, `data-arg="${r.id}"`)}
-        ${btn('close', 'Done', 'opt')}</div>
-      <p class="note">${r.server.status === 'done' || r.strava.status === 'done' ? 'Discard only removes it from this device.' : 'Not saved anywhere else yet: it stays on this device until you Save, send or discard it.'}</p>`;
+      <div class="twobtn">${btn('discard', discardArmed ? 'Tap again to delete' : 'Delete', `opt danger${discardArmed ? ' armed' : ''}`, `data-arg="${r.id}"`)}
+        ${save}</div>
+      <p class="note">${where}</p>`;
   },
 
   rides() {
     const rows = data.rides.map((r) => {
-      const st = r.strava.status;
-      const right = st === 'done' ? btn('open-activity', 'On Strava ↗', 'small-btn', `data-arg="${r.strava.activityId}"`)
-        : st === 'uploading' ? '<span class="status"><span class="spin"></span>Sending…</span>'
-        : data.strava.connected ? btn('upload', st === 'error' ? 'Try again' : 'Send to Strava', 'small-btn strava-btn', `data-arg="${r.id}"`)
-        : data.server.connected && r.server.status !== 'done' ? btn('save', r.server.status === 'uploading' ? 'Saving…' : 'Save', 'small-btn', `data-arg="${r.id}"`) : '';
-      return `<div class="rideRow"><div class="tx">${esc(r.name)}<small>${when(r.start)} · ${mmss(r.movingS)}${r.avgPower != null ? ` · ${r.avgPower} W avg` : ''}${r.recovered ? ' · saved after a crash' : ''}${r.server.status === 'done' ? ' · in your account' : ''}${st === 'error' ? ` · ${esc(r.strava.error)}` : ''}</small></div>${right}</div>`;
+      const where = [r.server.status === 'done' ? 'in your account' : '', r.strava.status === 'done' ? 'on Strava' : '',
+        r.recovered ? 'saved after a crash' : ''].filter(Boolean).join(' · ');
+      return btn('view', `<span class="tx">${esc(r.name)}<small>${when(r.start)} · ${mmss(r.movingS)}${r.avgPower != null ? ` · ${r.avgPower} W avg` : ''}${where ? ` · ${where}` : ''}</small></span><span class="arrow">→</span>`,
+        'opt rideRow', `data-arg="${r.id}"`);
     }).join('');
     return `${header('Rides', view.riding ? 'ride' : 'start')}<div class="scroll">${rows || '<p class="empty">No rides yet.</p>'}</div>
-      ${data.strava.connected ? '' : `<p class="note">Connect Strava in Settings to send rides there.</p>`}
       ${btn('folder', '<span>Open the rides folder (.fit files)</span><span class="arrow">→</span>', 'opt', 'style="margin-top:10px"')}`;
   },
 };
@@ -273,12 +372,15 @@ async function render(reload = false) {
   const v = view.panel;
   if (!v) { shownView = null; return; }
   if (!data || reload || v !== shownView) data = await invoke('panel_data');
+  if (!gear) gear = await invoke('gear');
   if (v !== shownView) {
     if (v === 'setup') { setupStep = 1; ftpDraft = data.ftp; }
     if (v !== 'settings') note = '';
+    pick = null;
   }
   shownView = v;
   const scroll = document.querySelector('.scroll')?.scrollTop || 0;
+  $('root').classList.toggle('wide', ['workout', 'connect', 'gear'].includes(v) || (v === 'setup' && setupStep === 1));
   $('body').innerHTML = (VIEWS[v] || VIEWS.start)();
   const sc = document.querySelector('.scroll');
   if (sc) sc.scrollTop = scroll;
@@ -311,10 +413,20 @@ function updateRide(s) {
 const ACT = {
   close: () => invoke('panel', { view: null }),
   go: (a) => invoke('panel', { view: a }),
+  detail: (a) => { detailId = a; return invoke('panel', { view: 'workout' }); },
+  diff: async (a) => {
+    const w = data.workouts.find((x) => x.id === detailId);
+    if (!w) return;
+    w.difficulty = Math.min(1.5, Math.max(0.5, Math.round((w.difficulty + 0.02 * +a) * 100) / 100));
+    render();
+    await invoke('set_difficulty', { id: w.id, value: w.difficulty });
+  },
   start: (a, kind) => invoke('start', kind === 'free' ? { kind } : kind === 'random' ? { kind, minutes: +a } : { kind, id: a }),
   choose: (a, kind) => invoke('gear_choose', { kind, id: a }),
   retry: (a, kind) => invoke('gear_retry', { kind }),
   cad: (a) => invoke('gear_cadence', { fromTrainer: a === 'trainer' }),
+  pick: (a) => { pick = a; render(); },
+  forget: (a) => invoke('gear_forget', { kind: a }),
   'setup-next': () => { setupStep = 2; render(); },
   ftp: (a) => { ftpDraft = Math.max(50, Math.min(600, ftpDraft + +a)); render(); },
   ftpset: (a) => { ftpDraft = +a; render(); },
@@ -341,10 +453,12 @@ const ACT = {
   'server-off': async () => { await invoke('server_disconnect'); render(true); },
   'server-sync': () => invoke('server_sync'),
   upload: (a) => invoke('strava_upload', { id: a }),
-  save: (a) => invoke('server_upload', { id: a }),
+  save: (a) => { closeWhenSaved = a; return invoke('server_upload', { id: a }); },
+  keep: () => leaveSummary(),
+  view: (a) => { summaryFrom = 'rides'; discardArmed = false; return invoke('ride_view', { id: a }); },
   // Discard needs a second tap within 3 s too.
   discard: (a) => {
-    if (discardArmed) { discardArmed = false; clearTimeout(discardTimer); return invoke('ride_discard', { id: a }); }
+    if (discardArmed) { discardArmed = false; clearTimeout(discardTimer); const back = summaryFrom; summaryFrom = null; return invoke('ride_discard', { id: a, back }); }
     discardArmed = true;
     render();
     discardTimer = setTimeout(() => { discardArmed = false; if (view.panel === 'summary') render(); }, 3000);
@@ -367,6 +481,14 @@ async function openConnect(cmd) {
   render(true);
 }
 
+/** Summary done with: back to the rides list if it came from there, else close. */
+function leaveSummary() {
+  closeWhenSaved = null;
+  const back = summaryFrom;
+  summaryFrom = null;
+  return invoke('panel', { view: back });
+}
+
 root.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || b.disabled) return;
@@ -378,6 +500,7 @@ root.addEventListener('click', (e) => {
 
 listen('view', ({ payload }) => {
   const changed = payload.panel !== view.panel || payload.summary !== view.summary;
+  if (payload.panel !== 'summary') { summaryFrom = null; closeWhenSaved = null; }
   const outChanged = payload.out !== view.out;
   view = payload;
   if (changed) render();
@@ -385,15 +508,22 @@ listen('view', ({ payload }) => {
 });
 listen('gear', ({ payload }) => {
   gear = payload;
-  if (['setup', 'gear', 'start'].includes(view.panel)) render();
+  if (['setup', 'gear', 'start', 'connect'].includes(view.panel)) render();
   else if (view.panel === 'ride' && ride) updateRide(ride);
 });
+listen('live', ({ payload }) => { live = payload; updateLive(); });
 listen('ride', ({ payload }) => {
   const nameChanged = ride && ride.name !== payload.name;
   ride = payload;
   if (view.panel === 'ride') { if (nameChanged) render(); else updateRide(payload); repaint(); }
 });
-listen('rides', () => { if (['summary', 'rides', 'start'].includes(view.panel)) render(true); });
+listen('rides', async () => {
+  if (!['summary', 'rides', 'start'].includes(view.panel)) return;
+  await render(true);
+  // Save tapped on the summary: close it once the ride is in the account (an error stays shown)
+  const r = closeWhenSaved && data.rides.find((x) => x.id === closeWhenSaved);
+  if (view.panel === 'summary' && r && r.server.status === 'done') setTimeout(() => { if (closeWhenSaved === r.id) leaveSummary(); }, 900);
+});
 listen('workouts', () => { if (['start', 'workouts', 'settings'].includes(view.panel)) render(true); });
 listen('server', ({ payload }) => {
   opening = 0;
@@ -405,5 +535,4 @@ listen('strava', ({ payload }) => {
   note = payload.ok ? `✓ Strava connected as ${payload.athlete}` : `Strava not connected: ${payload.error}`;
   render(true);
 });
-invoke('gear').then((g) => { gear = g; });
-invoke('view');
+ready().then(() => invoke('view'));

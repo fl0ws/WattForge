@@ -1,6 +1,10 @@
 // Shared by the corner, panel and widget pages.
 const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+// listen() registers asynchronously: ask Rust for the current state only once every listener is
+// in (`ready`), or a reply that comes back first is lost (the panel once opened empty at startup).
+const LISTENING = [];
+const listen = (name, cb) => { const p = window.__TAURI__.event.listen(name, cb); LISTENING.push(p); return p; };
+const ready = () => Promise.all(LISTENING);
 const $ = (id) => document.getElementById(id);
 
 const ZONES = ['--z1', '--z2', '--z3', '--z4', '--z5'];
@@ -66,6 +70,7 @@ function repainter(el, a, b) {
 
 // These windows have no devtools handy: send page errors to the terminal.
 window.addEventListener('error', (e) => invoke('log', { msg: `JS error: ${e.message} @${e.lineno}` }));
+window.addEventListener('unhandledrejection', (e) => invoke('log', { msg: `JS rejection: ${e.reason && (e.reason.stack || e.reason.message) || e.reason}` }));
 
 // No pinch zoom (WebKitGTK zooms a page on a two-finger pinch unless the page takes the touch):
 // mid-ride, nobody wants to fix a zoomed widget. Single taps and drags are untouched.

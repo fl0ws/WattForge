@@ -19,6 +19,7 @@
       trainer: { found: [{ id: 'sim-trainer', name: 'Simulated trainer', bars: 3 }], chosen: { id: 'sim-trainer', name: 'Simulated trainer' }, link: 'ok', fromTrainer: false },
       hr: { found: [{ id: 'sim-hr', name: 'Simulated HR strap', bars: 3 }, { id: 'sim-hr-2', name: "Someone else's strap", bars: 1 }], chosen: { id: 'sim-hr', name: 'Simulated HR strap' }, link: 'ok', fromTrainer: false },
       cad: { found: [], chosen: null, link: 'ok', fromTrainer: true },
+      power: { found: [{ id: 'sim-power', name: 'Simulated power pedals', bars: 2 }], chosen: null, link: null, fromTrainer: false },
     },
     data: {
       ftp: 200, autoPause: 10, freeWatts: 120, last: 'workout:over-unders', setupDone: true, full: true, peek: true,
@@ -49,6 +50,10 @@
         if (cmd === 'ride_trace') return Array.from({ length: 120 }, (_, i) => Math.round(150 + (Math.floor(i / 12) % 2 ? 80 : 0) + Math.sin(i) * 8));
         if (cmd === 'server_upload' || cmd === 'strava_upload') { const r = fake.data.rides.find((x) => x.id === args.id); r[cmd === 'server_upload' ? 'server' : 'strava'].status = 'done'; setTimeout(() => emit('rides', null)); return null; }
         if (cmd === 'gear') return fake.gear;
+        if (cmd === 'gear_choose') { const g = fake.gear[args.kind]; g.chosen = g.found.find((f) => f.id === args.id); g.link = 'ok'; return setTimeout(() => emit('gear', JSON.parse(JSON.stringify(fake.gear)))); }
+        if (cmd === 'gear_forget') { const g = fake.gear[args.kind]; g.chosen = null; g.link = null; return setTimeout(() => emit('gear', JSON.parse(JSON.stringify(fake.gear)))); }
+        if (cmd === 'ride_view') { fake.view.summary = args.id; fake.view.panel = 'summary'; return setTimeout(() => emit('view', { ...fake.view })); }
+        if (cmd === 'ride_discard') { fake.data.rides = fake.data.rides.filter((x) => x.id !== args.id); fake.view.panel = args.back || null; setTimeout(() => { emit('rides', null); emit('view', { ...fake.view }); }); return null; }
         if (cmd === 'look') return { strongShadow: Q.get('strong') === '1' };
         if (cmd === 'view') return setTimeout(() => emit('view', { ...fake.view }));
         if (cmd === 'panel') { fake.view.panel = args.view; return setTimeout(() => emit('view', { ...fake.view })); }
@@ -59,6 +64,7 @@
     event: { listen: async (name, cb) => (handlers[name] ||= []).push(cb) },
   };
   setInterval(() => { t += 1; emit('ride', fakeRide(t)); }, 250);
+  setInterval(() => emit('live', { power: 150 + Math.round(Math.random() * 40), cadence: 88 + Math.round(Math.random() * 6), hr: 131, meter: fake.gear.power.link === 'ok' ? 160 + Math.round(Math.random() * 30) : null }), 500);
   window.addEventListener('error', (e) => { document.title = 'ERR ' + e.message; console.error(e.message); });
   // Harness controls
   function show(v, extra = {}) { Object.assign(fake.view, { panel: v }, extra); emit('view', { ...fake.view }); }
@@ -75,10 +81,10 @@
 </head>
 <body>
 <div class="harness">
-  <button onclick="show('setup')">setup</button><button onclick="show('start')">start</button><button onclick="show('workouts')">workouts</button>
+  <button onclick="show('connect')">connect</button><button onclick="show('setup')">setup</button><button onclick="show('start')">start</button><button onclick="show('workouts')">workouts</button>
   <button onclick="show('ride',{riding:true})">ride</button><button onclick="show('settings')">settings</button><button onclick="show('gear')">gear</button>
   <button onclick="show('summary')">summary</button><button onclick="show('rides')">rides</button><button onclick="show(null)">close</button>
-  <button onclick="setGear(g=>g.trainer.link='lost')">trainer lost</button><button onclick="setGear(g=>g.trainer.link='ok')">trainer ok</button>
+  <button onclick="setGear(g=>g.trainer.link='lost')">trainer lost</button><button onclick="setGear(g=>g.trainer.link='ok')">trainer ok</button><button onclick="setGear(g=>{g.hr.chosen=null})">no hr</button>
   <button onclick="fake.data.strava.connected=!fake.data.strava.connected; show(fake.view.panel)">toggle strava</button><button onclick="fake.data.server.connected=!fake.data.server.connected; show(fake.view.panel)">toggle account</button>
   <button onclick="fake.view.riding=!fake.view.riding; emit('view',{...fake.view})">toggle riding</button>
   <button onclick="fake.view.out=!fake.view.out; emit('view',{...fake.view})">toggle out</button>

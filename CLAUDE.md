@@ -84,9 +84,17 @@ Windows (all override-redirect on Linux, `WF_MANAGED=1` = normal windows for deb
 resizes its window to its content via `fit`):
 - **corner** (`ui/corner.*`, fixed bottom-right): bike button (not riding: start panel; riding: full
   <-> small widgets), ride menu button, the small widget, and a red warning when gear drops out.
+- **Connection screen first (2026-12-09)**: every start (after the first-start setup) opens the panel on
+  `connect`: one tile per device kind (trainer / heart rate / cadence / power meter; green = connected, amber =
+  connecting, dashed = not connected, tap to find) with live readings (`live` event, 2 Hz while the
+  connect/gear/setup view is open), a picker under the tiles for the tapped kind, and Ride -> start.
+  The gear view and setup step 1 use the same tiles. Pages ask Rust for the view only after their
+  listeners are in (`ready()` in common.js), or the panel could open empty at startup.
 - **panel** (`ui/panel.*`, opens above the corner): views setup (gear + base watt), start, workouts,
   ride menu (pause, size, +/-, gear, settings, finish, sim controls), settings, gear, summary, rides.
-  Rust owns which view is open (`panel` command, `view` event).
+  Rust owns which view is open (`panel` command, `view` event). Workouts list -> a workout's details
+  (`workout` view, wide panel 760 px): profile at your watts, length/average/hardest/kJ, time per
+  effort colour, the author's notes, difficulty +/- (`set_difficulty`, remembered), Start.
 - **power / step / workout** (`ui/overlay.*`): the full widgets; draggable, positions saved. They fly
   out of / back into the corner (Rust moves the windows + GTK opacity, `overlay::set_widgets`).
 - `ui/common.js` shared helpers (fit, repaint nudge, zone colours).
@@ -100,17 +108,22 @@ Rust (`src/`):
   `WF_SIM=1`) a simulated radio (`sim_drop` to test); the start log says which (`[gear] ...`).
 - `ble.rs` Bluetooth LE on its own thread (btleplug + tokio). Gear sends a `Want` (device id per kind
   = Bluetooth address, search on/off), the radio scans while something is missing, connects what's
-  in range, retries after 3 s, and reports found / up / down. Trainer = FTMS 0x1826: Indoor Bike Data
+  in range, retries after 3 s, and reports found / up / down. Devices BlueZ still holds connected (WattForge
+  crashed or restarted) don't advertise; the radio takes them from BlueZ's list instead. Trainer = FTMS 0x1826: Indoor Bike Data
   (power, cadence), Control Point: request control + start, then Set Target Power (only on change,
   at most every 0.5 s; nothing is sent before the first ride asks for a target). HR 0x180D,
-  cadence sensor CSC 0x1816 (crank revs). A device advertising FTMS counts only as a trainer.
+  cadence sensor CSC 0x1816 (crank revs), power meter CP 0x1818 (optional, connects only when
+  tapped; while connected its watts replace the trainer's for screen and recording, ERG unchanged). A device advertising FTMS counts only as a trainer.
 - `trainer.rs` `Trainer` trait + `SimTrainer` (virtual rider); `ble::BleTrainer` is the real one.
 - `recorder.rs` one CSV line per second while riding (fsync every 5 s) in the data dir
   (Linux `~/.local/share/net.wattforge.app/rides/`); at Finish -> `.fit` + `.json` (totals, Strava
   and server upload state). A CSV without `.json` at startup = crashed ride, finished then.
   **After a ride (decided 2026-12-07: ask every time)** the summary shows the stats, a power graph
-  (`ride_trace`, from the CSV) and Save (to the rider's server account) / Send to Strava / Discard
-  (two taps; files move to `rides/.discarded/`, emptied after 30 days). Nothing leaves the device
+  (`ride_trace`, from the CSV), Send to Strava, and Delete (two taps; files move to
+  `rides/.discarded/`, emptied after 30 days) / Save (to the rider's server account when connected,
+  else it just stays on the device). Every ride gets a summary, partial or never pedalled (the wait
+  for the first stroke is recorded as paused; 2026-12-07). Rides list: tap a ride -> its summary
+  (`ride_view`), Back / Delete return to the list. Nothing leaves the device
   until the rider taps; a ride left alone stays on the device. Uploads the rider asked for that
   didn't get through (offline, app closed) are retried at startup.
 - `fit.rs` minimal FIT activity writer (records, pause events, lap, session cycling/indoor, activity);
@@ -217,7 +230,10 @@ rsync -rlp --delete --exclude target --exclude app/out --exclude .git ./ thomas@
 ssh thomas@<pi> 'cd WattForge/app && cargo build --release && ~/WattForge/kiosk/pi/install.sh && sudo systemctl restart greetd'
 ```
 Touch: Atmel maXTouch on the GPIO I2C bus, needs `maxtouch-overlay.dts` (custom, not in Pi OS) +
-`maxtouch-ensure` (re-probes a flaky driver). A horizontal strip that ignores touch (2026-12-06: the keyboard's top
+`maxtouch-ensure` (re-probes a flaky driver). Touch accuracy (2026-12-07): in two cross-tapping checks
+left-right was right, up-down mid-screen taps landed ~15 px high, but the bottom row disagreed
+between the checks (+19 vs -4 px). A uinput corrector built from that made things worse in use
+and was removed: the error isn't a fixed panel distortion (likely parallax / how one stands). A horizontal strip that ignores touch (2026-12-06: the keyboard's top
 row) was a loose ribbon cable on the touch controller, not software: log the raw events
 (python-evdev on `/dev/input/event2`, the controller reports screen pixels) to tell the two apart. On-screen keyboard: squeekboard, pops up on text-field
 focus (Chromium `--enable-wayland-ime --wayland-text-input-version=3`); layouts dk + us.
