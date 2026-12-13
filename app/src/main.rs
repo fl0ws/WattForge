@@ -9,6 +9,7 @@ mod library;
 mod overlay;
 mod recorder;
 mod strava;
+mod together;
 mod trainer;
 mod update;
 mod ble;
@@ -44,6 +45,8 @@ struct AppState {
     view: Mutex<View>,
     /// Parsed global shortcuts and what they do.
     keys: Mutex<Vec<(Shortcut, Key)>>,
+    /// Riding together (together.rs).
+    together: Mutex<together::Together>,
 }
 
 /// What's on screen besides the ride itself.
@@ -58,6 +61,8 @@ struct View {
     hold_small: bool,
     /// The ride the summary panel shows.
     summary: Option<String>,
+    /// The workout the "Ride together" view asks buddies along to.
+    together_pick: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -201,6 +206,7 @@ fn panel_data(st: State<AppState>) -> Value {
         "plan": library::plan(&st.data_dir),
         "cadenceGuard": c.cadence_guard,
         "maxHr": c.max_hr,
+        "hrLimit": c.hr_limit,
         "ftp": c.ftp,
         "autoPause": c.auto_pause_s,
         "freeWatts": c.free_watts.unwrap_or_else(|| default_free_watts(c.ftp)),
@@ -214,6 +220,8 @@ fn panel_data(st: State<AppState>) -> Value {
         "theme": c.theme,
         "cornerMoved": c.corner.is_some(),
         "update": update::status(),
+        "together": st.together.lock().unwrap().view(&st.engine.lock().unwrap().snapshot()),
+        "togetherPick": st.view.lock().unwrap().together_pick.clone(),
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
         "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
@@ -301,6 +309,14 @@ fn toggle_size(app: &AppHandle) {
 
 #[tauri::command]
 fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, minutes: Option<u32>) -> Result<(), String> {
+    // Starting something else ends a ride together.
+    leave_together(&app);
+    start_ride(&app, &st, &kind, id, minutes, None)
+}
+
+/// Start a ride. `given`: a workout that isn't in the library (riding together).
+fn start_ride(app: &AppHandle, st: &AppState, kind: &str, id: Option<String>, minutes: Option<u32>, given: Option<workout::Workout>) -> Result<(), String> {
+    let app = app.clone();
     finish_recording(&app);
     let name = {
         let mut c = st.config.lock().unwrap();
@@ -309,7 +325,13 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
         e.auto_pause_s = c.auto_pause_s;
         e.guard = c.cadence_guard;
         e.max_hr = c.max_hr;
-        match kind.as_str() {
+        e.hr_limit = c.hr_limit;
+        match kind {
+            "given" => {
+                let w = given.ok_or("missing workout")?;
+                let diff = c.difficulty.get(&w.id).copied().unwrap_or(1.0);
+                e.start_workout(w, diff);
+            }
             "free" => {
                 e.start_free(c.free_watts.unwrap_or_else(|| default_free_watts(c.ftp)));
                 c.last = Some("free".into());
@@ -331,7 +353,7 @@ fn start(app: AppHandle, st: State<AppState>, kind: String, id: Option<String>, 
             }
             other => return Err(format!("unknown ride kind {other}")),
         }
-        save_config(&st, &c);
+        save_config(st, &c);
         let s = e.snapshot();
         (s.name, recorder::Meta { ftp: c.ftp, test: s.test, max_hr: c.max_hr })
     };
@@ -364,6 +386,7 @@ fn finish_recording(app: &AppHandle) -> Option<Ride> {
 /// the rider taps Save (their server account) or Send to Strava there; Discard puts it aside.
 #[tauri::command]
 fn finish(app: AppHandle, st: State<AppState>) {
+    leave_together(&app);
     st.engine.lock().unwrap().stop();
     sync_widgets(&app, false);
     let ride = finish_recording(&app);
@@ -384,12 +407,18 @@ fn finish(app: AppHandle, st: State<AppState>) {
 
 #[tauri::command]
 fn skip_block(app: AppHandle, st: State<AppState>) {
+    if st.together.lock().unwrap().active() {
+        return; // the workout is shared
+    }
     st.engine.lock().unwrap().skip();
     emit_ride(&app);
 }
 
 #[tauri::command]
 fn extend_block(app: AppHandle, st: State<AppState>, secs: Option<f64>) {
+    if st.together.lock().unwrap().active() {
+        return;
+    }
     st.engine.lock().unwrap().extend(secs.unwrap_or(60.0).clamp(10.0, 600.0));
     emit_ride(&app);
 }
@@ -450,6 +479,7 @@ fn set_settings(
     strong_shadow: Option<bool>,
     cadence_guard: Option<bool>,
     max_hr: Option<u32>,
+    hr_limit: Option<u32>,
     theme: Option<String>,
 ) {
     {
@@ -462,6 +492,9 @@ fn set_settings(
         }
         if let Some(m) = max_hr {
             c.max_hr = (m >= 100).then(|| m.min(230) as u8);
+        }
+        if let Some(m) = hr_limit {
+            c.hr_limit = (m >= 100).then(|| m.min(220) as u8);
         }
         if let Some(f) = ftp {
             c.ftp = f.clamp(50.0, 600.0).round();
@@ -483,6 +516,7 @@ fn set_settings(
         e.auto_pause_s = c.auto_pause_s;
         e.guard = c.cadence_guard;
         e.max_hr = c.max_hr;
+        e.hr_limit = c.hr_limit;
         if e.mode() == Mode::Idle {
             e.ftp = c.ftp;
         }
@@ -1098,7 +1132,7 @@ fn reset_layout(app: AppHandle, st: State<AppState>) {
     let mut c = st.config.lock().unwrap();
     c.layout.clear();
     save_config(&st, &c);
-    for label in overlay::WIDGETS {
+    for label in overlay::WIDGETS.into_iter().chain([overlay::TOGETHER]) {
         if let Some(w) = app.get_webview_window(label) {
             let (x, y) = overlay::default_position(&app, label);
             overlay::move_to(&w, x, y);
@@ -1174,9 +1208,30 @@ fn tick(app: &AppHandle, dt: f64) {
     let (snap, sample, pause) = {
         let mut e = st.engine.lock().unwrap();
         e.set_links(trainer_ok, hr_ok);
+        // Riding together: the workout clock follows the shared one.
+        match st.together.lock().unwrap().follow(e.clock()) {
+            Some((hold, jump)) => {
+                e.group_hold = hold;
+                if let Some(t) = jump {
+                    e.set_clock(t);
+                }
+            }
+            None => e.group_hold = false,
+        }
         e.tick(dt);
         (e.snapshot(), e.sample(), e.pause())
     };
+    let together_on = {
+        let mut t = st.together.lock().unwrap();
+        t.step(dt, &snap);
+        t.active()
+    };
+    if together_on {
+        static TN: AtomicU32 = AtomicU32::new(0);
+        if TN.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
+            emit_together(app);
+        }
+    }
     let riding = snap.mode != Mode::Idle;
     // The connection screen shows live readings twice a second, so you can see the gear works.
     {
@@ -1274,6 +1329,222 @@ fn startup_housekeeping(app: &AppHandle) {
     }
 }
 
+// ---------- riding together (together.rs) ----------
+
+fn emit_together(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let snap = st.engine.lock().unwrap().snapshot();
+    let v = st.together.lock().unwrap().view(&snap);
+    let _ = app.emit("together", v);
+}
+
+fn server(st: &AppState) -> Result<config::WorkoutServer, String> {
+    let s = st.config.lock().unwrap().workout_server.clone();
+    if s.key.is_empty() {
+        return Err("Connect your account first (Settings → Your account)".into());
+    }
+    Ok(s)
+}
+
+/// Out of the ride together (Finish, or starting something else): tell the server, ride on alone.
+fn leave_together(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let sid = {
+        let mut t = st.together.lock().unwrap();
+        let sid = t.sid.clone();
+        t.leave();
+        sid
+    };
+    st.engine.lock().unwrap().group_hold = false;
+    if let (Some(sid), Ok(s)) = (sid, server(&st)) {
+        std::thread::spawn(move || {
+            let _ = together::act(&s, &sid, "leave", &json!({}));
+        });
+    }
+    overlay::show(app, overlay::TOGETHER, false);
+    emit_together(app);
+}
+
+/// Into a ride together: remember the session and start the workout it rides.
+fn enter_together(app: &AppHandle, session: Value) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let w: workout::Workout = serde_json::from_value(session["workout"].clone()).map_err(|e| format!("odd workout from the server: {e}"))?;
+    finish_recording(app);
+    start_ride(app, &st, "given", None, None, Some(w))?;
+    st.together.lock().unwrap().enter(session);
+    st.view.lock().unwrap().together_pick = None;
+    overlay::show(app, overlay::TOGETHER, true);
+    emit_together(app);
+    emit_view(app);
+    Ok(())
+}
+
+/// The workout details' "Ride together": pick buddies for it.
+#[tauri::command]
+fn together_pick(app: AppHandle, st: State<AppState>, id: String) {
+    st.view.lock().unwrap().together_pick = Some(id);
+    open_panel(&app, Some("together"));
+}
+
+#[tauri::command(async)]
+fn together_buddies(st: State<AppState>) -> Result<Value, String> {
+    together::buddies(&server(&st)?).map_err(|e| e.1)
+}
+
+/// Ask buddies along and start: the ride waits (pedal away) until they've joined and everyone pedals.
+#[tauri::command(async)]
+fn together_invite(app: AppHandle, st: State<AppState>, id: String, buddies: Vec<i64>) -> Result<(), String> {
+    let s = server(&st)?;
+    let w = find_workout(&st.data_dir, &id).ok_or("unknown workout")?;
+    if !w.test.is_empty() {
+        return Err("The ramp test is ridden alone".into());
+    }
+    let session = together::create(&s, &serde_json::to_value(&w).map_err(|e| e.to_string())?, &buddies).map_err(|e| e.1)?;
+    leave_together(&app);
+    enter_together(&app, session)
+}
+
+/// Join an invite or a planned ride (or get back into the one we were in).
+#[tauri::command(async)]
+fn together_join(app: AppHandle, st: State<AppState>, id: String) -> Result<(), String> {
+    let s = server(&st)?;
+    if st.engine.lock().unwrap().mode() != Mode::Idle && !st.together.lock().unwrap().active() {
+        finish(app.clone(), st.clone());
+    }
+    let wid = {
+        let t = st.together.lock().unwrap();
+        t.invites.iter().chain(t.events.iter()).find(|i| i["id"] == id.as_str()).and_then(|i| i["workoutId"].as_str().map(str::to_string))
+    };
+    let diff = wid.and_then(|w| st.config.lock().unwrap().difficulty.get(&w).copied()).unwrap_or(1.0);
+    let session = together::act(&s, &id, "join", &json!({ "diff": diff })).map_err(|e| e.1)?;
+    leave_together(&app);
+    enter_together(&app, session)
+}
+
+#[tauri::command]
+fn together_decline(app: AppHandle, st: State<AppState>, id: String) {
+    {
+        let mut t = st.together.lock().unwrap();
+        t.dismissed.insert(id.clone());
+    }
+    if let Ok(s) = server(&st) {
+        std::thread::spawn(move || {
+            let _ = together::act(&s, &id, "decline", &json!({}));
+        });
+    }
+    emit_together(&app);
+    let pending = {
+        let t = st.together.lock().unwrap();
+        t.invites.iter().any(|i| !t.dismissed.contains(i["id"].as_str().unwrap_or("")))
+    };
+    if !pending && st.view.lock().unwrap().panel.as_deref() == Some("invite") {
+        open_panel(&app, None);
+    }
+}
+
+/// The one who asked: start without the buddies who haven't answered.
+#[tauri::command(async)]
+fn together_go(app: AppHandle, st: State<AppState>) -> Result<(), String> {
+    let s = server(&st)?;
+    let sid = st.together.lock().unwrap().sid.clone().ok_or("not riding together")?;
+    let v = together::act(&s, &sid, "go", &json!({})).map_err(|e| e.1)?;
+    st.together.lock().unwrap().got(v, 0.0);
+    emit_together(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn together_state(st: State<AppState>) -> Value {
+    let snap = st.engine.lock().unwrap().snapshot();
+    st.together.lock().unwrap().view(&snap)
+}
+
+/// Talks to the server: every 2 s while riding together (our state out, the session back), and
+/// every 5 s otherwise (invites and planned rides; 15 s while the panel is closed).
+fn together_loop(app: AppHandle) {
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let st = app.state::<AppState>();
+        let Ok(s) = server(&st) else { continue };
+        let snap = st.engine.lock().unwrap().snapshot();
+        let riding = snap.mode != Mode::Idle;
+        let (sid, body, due_post, due_poll) = {
+            let t = st.together.lock().unwrap();
+            let open = st.view.lock().unwrap().panel.is_some();
+            let every = if open { 5.0 } else { 15.0 };
+            (t.sid.clone(), t.state_body(&snap), t.last_post.map_or(true, |p| p.elapsed().as_secs_f64() >= together::POST_S),
+             t.last_poll.map_or(true, |p| p.elapsed().as_secs_f64() >= every))
+        };
+        if let (Some(sid), true) = (sid.clone(), riding) {
+            if !due_post {
+                continue;
+            }
+            st.together.lock().unwrap().last_post = Some(Instant::now());
+            let t0 = Instant::now();
+            match together::act(&s, &sid, "state", &body) {
+                Ok(v) => {
+                    let mut t = st.together.lock().unwrap();
+                    if t.sid.as_deref() == Some(sid.as_str()) {
+                        t.got(v, t0.elapsed().as_secs_f64());
+                        t.error.clear();
+                    }
+                }
+                // The ride together is over on the server (restarted, or we were left behind): ride on alone.
+                Err((404 | 409, e)) => {
+                    eprintln!("[together] {e}: riding on alone");
+                    let mut t = st.together.lock().unwrap();
+                    t.leave();
+                    t.error = "The ride together ended: you ride on alone".into();
+                    drop(t);
+                    st.engine.lock().unwrap().group_hold = false;
+                    overlay::show(&app, overlay::TOGETHER, false);
+                }
+                Err((_, e)) => st.together.lock().unwrap().error = e,
+            }
+            emit_together(&app);
+            continue;
+        }
+        if !due_poll {
+            continue;
+        }
+        st.together.lock().unwrap().last_poll = Some(Instant::now());
+        match together::poll(&s) {
+            Ok(v) => {
+                let fresh = {
+                    let mut t = st.together.lock().unwrap();
+                    t.invites = v["invites"].as_array().cloned().unwrap_or_default();
+                    t.events = v["events"].as_array().cloned().unwrap_or_default();
+                    // Still in a ride together on the server (the app restarted mid-ride): offer to go back.
+                    if let (Some(sess), false) = (v["session"].as_object(), t.active()) {
+                        let back = json!({ "id": sess["id"], "host": sess["host"], "name": sess["workout"]["name"], "workoutId": sess["workout"]["id"],
+                                           "total": sess["workout"]["total"], "back": true, "riders": [] });
+                        t.events.insert(0, back);
+                    }
+                    t.error.clear();
+                    let new: Vec<String> = t.invites.iter().filter_map(|i| i["id"].as_str().map(str::to_string))
+                        .filter(|id| !t.seen.contains(id) && !t.dismissed.contains(id)).collect();
+                    t.seen.extend(new.iter().cloned());
+                    !new.is_empty()
+                };
+                // A new invite: show it (not during a ride: that waits until the ride is done).
+                if fresh && !riding {
+                    // Dev/test: WF_TOGETHER_JOIN=1 joins it right away.
+                    let first = st.together.lock().unwrap().invites.first().and_then(|i| i["id"].as_str().map(str::to_string));
+                    match first {
+                        Some(id) if std::env::var("WF_TOGETHER_JOIN").as_deref() == Ok("1") => {
+                            let r = together_join(app.clone(), app.state(), id);
+                            eprintln!("[together] joined by WF_TOGETHER_JOIN: {r:?}");
+                        }
+                        _ => open_panel(&app, Some("invite")),
+                    }
+                }
+            }
+            Err((_, e)) => st.together.lock().unwrap().error = e,
+        }
+        emit_together(&app);
+    }
+}
+
 // ---------- updates (update.rs) ----------
 
 #[tauri::command]
@@ -1335,7 +1606,8 @@ fn main() {
             ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout,
             corner_move, corner_reset, corner_state, corner_drag, corner_drag_start, panel_ready, toggle_widgets,
-            update_status, update_check, update_install, update_later
+            update_status, update_check, update_install, update_later,
+            together_pick, together_buddies, together_invite, together_join, together_decline, together_go, together_state
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
@@ -1355,6 +1627,7 @@ fn main() {
                 recorder: Mutex::new(None),
                 view: Mutex::new(View::default()),
                 keys: Mutex::new(Vec::new()),
+                together: Mutex::new(together::Together::default()),
             });
             let handle = app.handle().clone();
             register_hotkeys(&handle);
@@ -1367,7 +1640,7 @@ fn main() {
                 };
                 let win = overlay::create(&handle, label, pos)?;
                 #[cfg(target_os = "linux")]
-                if overlay::WIDGETS.contains(&label) || label == overlay::CORNER {
+                if overlay::WIDGETS.contains(&label) || label == overlay::CORNER || label == overlay::TOGETHER {
                     touch_drag(&handle, &win);
                 }
             }
@@ -1381,8 +1654,12 @@ fn main() {
                 std::thread::spawn(move || startup_housekeeping(&h));
             }
             update::background(handle.clone());
+            {
+                let h = handle.clone();
+                std::thread::spawn(move || together_loop(h));
+            }
 
-            // Dev/test: `--start free | workout:<id> | random:<minutes>` starts a ride right away
+            // Dev/test: `--start free | workout:<id> | random:<minutes> | together:<workout id>:<buddy id>` starts a ride right away
             // (with the simulated gear connected).
             if let Some(what) = std::env::args().skip_while(|a| a != "--start").nth(1) {
                 let h = handle.clone();
@@ -1396,7 +1673,13 @@ fn main() {
                         st.gear.lock().unwrap().search(false);
                     }
                     std::thread::sleep(Duration::from_millis(800));
-                    let r = start(h.clone(), h.state(), kind, Some(rest.clone()), rest.parse().ok());
+                    // `together:<workout id>:<buddy user id>` asks a buddy along (riding together, dev/test).
+                    let r = if kind == "together" {
+                        let (wid, who) = rest.split_once(':').unwrap_or((rest.as_str(), ""));
+                        together_invite(h.clone(), h.state(), wid.to_string(), who.split(',').filter_map(|x| x.parse().ok()).collect())
+                    } else {
+                        start(h.clone(), h.state(), kind, Some(rest.clone()), rest.parse().ok())
+                    };
                     eprintln!("[wattforge] --start: {r:?}");
                 });
             }

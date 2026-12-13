@@ -96,6 +96,100 @@ class ServerTest(unittest.TestCase):
         # empty = back to the sign-in name
         self.assertEqual(c("POST", "/api/me", {"display": ""})[1]["display"], "dn_login")
 
+    def test_together(self):  # after test_flow (its first account must be the admin)
+        a, _ = self.join("tg_a")
+        b, _ = self.join("tg_b")
+        c, _ = self.join("tg_c")
+        a("POST", "/api/me", {"display": "Thomas"})
+        ida = [r for r in b("GET", "/api/buddies")[1]["riders"] if r["name"] == "Thomas"][0]["id"]
+        idb = [r for r in a("GET", "/api/buddies")[1]["riders"] if r["name"] == "tg_b"][0]["id"]
+        idc = [r for r in a("GET", "/api/buddies")[1]["riders"] if r["name"] == "tg_c"][0]["id"]
+        # buddies: ask + accept; only buddies can be invited
+        self.assertEqual(a("POST", "/api/buddies", {"user": idb})[1]["outgoing"][0]["name"], "tg_b")
+        self.assertEqual(b("GET", "/api/buddies")[1]["incoming"][0]["name"], "Thomas")
+        self.assertEqual(b("POST", f"/api/buddies/{ida}/accept")[1]["buddies"][0]["name"], "Thomas")
+        w = {"id": "steady5", "name": "Steady", "blocks": STEADY}
+        self.assertEqual(a("POST", "/api/together", {"workout": w, "invite": [idc]})[0], 400)
+
+        T = [1000.0]
+        real = wfserver.time.time
+        wfserver.time.time = lambda: T[0]
+        try:
+            st, s = a("POST", "/api/together", {"workout": w, "invite": [idb]})
+            self.assertEqual((st, s["pending"], s["workout"]["total"]), (200, ["tg_b"], 300))
+            sid = s["id"]
+            inv = b("GET", "/api/together")[1]["invites"]
+            self.assertEqual((inv[0]["id"], inv[0]["host"]), (sid, "Thomas"))
+            self.assertEqual(c("POST", f"/api/together/{sid}/state", {"status": "riding"})[0], 404)
+            # Thomas pedals alone: the clock waits for the invite
+            st_ = lambda cl, status, **kw: cl("POST", f"/api/together/{sid}/state", dict(status=status, **kw))[1]
+            self.assertFalse(st_(a, "riding")["clock"]["count"])
+            b("POST", f"/api/together/{sid}/join", {"diff": 0.9})
+            T[0] += 1
+            self.assertEqual(st_(a, "riding")["clock"]["held"], ["tg_b"])  # joined, not pedalling yet
+            s = st_(b, "riding", eff=0.7, zone=2, dist=5)
+            self.assertEqual(s["clock"]["count"], 3)  # everyone pedals: 3-2-1
+            T[0] += 3.5
+            s = st_(a, "riding", eff=0.8)
+            self.assertTrue(s["clock"]["running"])
+            self.assertAlmostEqual(s["clock"]["pos"], 0.5, places=2)
+            line = [r for r in s["riders"] if r["name"] == "tg_b"][0]
+            self.assertEqual((line["diff"], line["zone"], line["status"]), (0.9, 2, "riding"))
+            # b pauses: the clock stops for everyone
+            T[0] += 10
+            st_(b, "riding")
+            s = st_(b, "paused")
+            self.assertFalse(s["clock"]["running"])
+            self.assertEqual(s["clock"]["held"], ["tg_b"])
+            T[0] += 30
+            st_(a, "riding")
+            self.assertAlmostEqual(st_(b, "paused")["clock"]["pos"], 10.5, places=2)
+            s = st_(b, "riding")  # back: 3-2-1, then on
+            self.assertEqual((s["clock"]["running"], s["clock"]["count"]), (False, 3))
+            T[0] += 4
+            st_(b, "riding")
+            s = st_(a, "riding")
+            self.assertTrue(s["clock"]["running"])
+            self.assertAlmostEqual(s["clock"]["pos"], 11.5, places=2)
+            # a rider who goes silent stops the clock, and after 2 minutes is left behind
+            T[0] += 20
+            self.assertFalse(st_(a, "riding")["clock"]["running"])
+            T[0] += 120
+            st_(a, "riding")
+            T[0] += 3.5
+            self.assertTrue(st_(a, "riding")["clock"]["running"])
+            b("POST", f"/api/together/{sid}/leave")
+            self.assertIsNone(b("GET", "/api/together")[1]["session"])
+            self.assertEqual(a("GET", "/api/together")[1]["session"]["id"], sid)
+
+            # planned ride: shows from 15 min before, starts at its time for whoever joined
+            wid = a("POST", "/api/workouts", {"name": "Planned", "blocks": STEADY})[1]["id"]
+            start = int(T[0]) + 3600
+            self.assertEqual(a("POST", "/api/events", {"workout": wid, "start": start, "invite": [idc]})[0], 400)
+            ev = a("POST", "/api/events", {"workout": wid, "start": start, "invite": [idb]})[1]
+            self.assertEqual((ev[0]["name"], ev[0]["riders"][0]["name"]), ("Planned", "tg_b"))
+            self.assertEqual(b("GET", "/api/events")[1][0]["host"], "Thomas")
+            self.assertEqual(b("GET", "/api/together")[1]["events"], [])  # too early
+            T[0] = start - 600
+            evs = b("GET", "/api/together")[1]["events"]
+            self.assertEqual(evs[0]["name"], "Planned")
+            esid = evs[0]["id"]
+            b("POST", f"/api/together/{esid}/join", {})
+            self.assertEqual(b("GET", "/api/together")[1]["session"]["id"], esid)
+            self.assertFalse(b("POST", f"/api/together/{esid}/state", {"status": "riding"})[1]["clock"]["count"])  # not yet
+            T[0] = start
+            self.assertEqual(b("POST", f"/api/together/{esid}/state", {"status": "riding"})[1]["clock"]["count"], 3)
+            # the host drops in late, at the current point, without stopping b
+            T[0] = start + 60
+            b("POST", f"/api/together/{esid}/state", {"status": "riding"})
+            a("POST", f"/api/together/{esid}/join", {})
+            s = a("POST", f"/api/together/{esid}/state", {"status": "waiting"})[1]
+            self.assertTrue(s["clock"]["running"])
+            self.assertAlmostEqual(s["clock"]["pos"], 57, places=1)
+            self.assertEqual(a("DELETE", f"/api/events/{ev[0]['id']}")[1], [])
+        finally:
+            wfserver.time.time = real
+
     def test_block_extras(self):
         ok = {"type": "steady", "dur": 60, "level": 1.5, "cadence": 95, "free": True, "text": [{"at": 5, "msg": "Go!"}]}
         wfserver.check_block(ok)

@@ -214,6 +214,38 @@ function ftpPicker(value) {
     <div class="presets">${presets.map(([w, l]) => btn('ftpset', `${l}<small>${w} W</small>`, value === w ? 'on' : '', `data-arg="${w}"`)).join('')}</div>`;
 }
 
+// ---------- riding together (together.rs) ----------
+
+let buddies = null;            // the picker's list (together_buddies), null = loading
+let chosen = new Set();        // buddies ticked in the picker
+let tgBusy = '', tgErr = '';   // a join / invite on its way, and what went wrong
+const mins = (s) => `${Math.round((s || 0) / 60)} min`;
+const clock = (unix) => new Date(unix * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** Invites and planned rides (from 15 minutes before), on the start screens and the invite view. */
+function togetherCards() {
+  const t = data && data.together;
+  if (!t || view.riding) return '';
+  const card = (i, title, sub, no) => `<div class="upd tg"><div class="tx">${title}<small>${sub}</small></div>
+    ${no ? btn('tg-no', 'Not now', 'small-btn', `data-arg="${esc(i.id)}"`) : ''}${btn('tg-join', tgBusy === i.id ? '<span class="spin"></span>Joining' : 'Join', 'small-btn primary', `data-arg="${esc(i.id)}"${tgBusy ? ' disabled' : ''}`)}</div>`;
+  const inv = (t.invites || []).map((i) => card(i, `${esc(i.host)} wants to ride with you`, `${esc(i.name)} · ${mins(i.total)} · at your own base watt and difficulty`, true));
+  const ev = (t.events || []).map((e) => e.back
+    ? card(e, 'Back to your ride together', `${esc(e.name)} with ${esc(e.host)}`, false)
+    : card(e, `Planned: ${esc(e.name)}`, `${e.startsAt && e.startsAt > Date.now() / 1000 ? `Starts at ${clock(e.startsAt)}` : 'Started: drop in where the others are'} · ${mins(e.total)} · with ${esc([e.host, ...(e.riders || [])].filter((n, k, a) => a.indexOf(n) === k).join(', '))}`, false));
+  return inv.concat(ev).join('') + (tgErr ? `<p class="note err">${esc(tgErr)}</p>` : '');
+}
+
+/** One line in the ride menu while riding together. */
+function togetherRide() {
+  const s = data && data.together && data.together.session;
+  if (!s) return '';
+  const others = (s.riders || []).filter((r) => !r.me).map((r) => r.name);
+  const waiting = !s.clock.ran && s.pending && s.pending.length;
+  return `<div class="row tgrow"><div class="tx">Riding together<small>${others.length ? 'with ' + esc(others.join(', ')) : 'Nobody else here yet'}${waiting ? ` · waiting for ${esc(s.pending.join(', '))}` : ''}. Finish leaves the ride together; the others go on.</small></div>
+    ${waiting && s.hostMe ? btn('tg-go', 'Start without them', 'small-btn primary') : ''}</div>`;
+}
+const togetherKey = () => { const s = data && data.together && data.together.session; return s ? `${s.id}|${(s.riders || []).map((r) => r.name).join()}|${(s.pending || []).join()}|${s.clock.ran}` : ''; };
+
 // ---------- updates (update.rs): asked on the start screens, also in Settings ----------
 
 function updateBanner() {
@@ -247,7 +279,7 @@ function updateRow() {
 const VIEWS = {
   connect() {
     const ok = gear && gearState('trainer') === 'ok';
-    return `${header(LOGO)}${updateBanner()}<h3>Your gear</h3>
+    return `${header(LOGO)}${updateBanner()}${togetherCards()}<h3>Your gear</h3>
       ${gearTiles()}
       <div class="ready ${ok ? 'ok' : ''}"><span>${ok ? 'You’re ready to ride!' : gear && gear.trainer.chosen ? '<span class="spin"></span>Waiting for the trainer…' : 'Connect your trainer to ride'}</span>
       ${btn('go', 'Ride →', 'opt primary go', `data-arg="start"${ok ? '' : ' disabled'}`)}</div>
@@ -292,7 +324,7 @@ const VIEWS = {
     const localDay = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const planned = (d.plan || []).filter((p) => p.day === localDay).map((p) => d.workouts.find((w) => w.id === p.workout)).filter(Boolean);
     const plan = planned.map((w) => btn('start', `<span>Today's plan: ${esc(w.name)}<small>${Math.round(w.total / 60)} min · at ${Math.round(w.difficulty * 100)} %</small></span><span class="arrow">→</span>`, 'opt primary', `data-kind="workout" data-arg="${w.id}"`)).join('');
-    return `${header(LOGO)}${updateBanner()}${week}${plan ? `<div style="margin-bottom:8px">${plan}</div>` : ''}
+    return `${header(LOGO)}${updateBanner()}${togetherCards()}${week}${plan ? `<div style="margin-bottom:8px">${plan}</div>` : ''}
       ${btn('start', `<span>Free ride<small>Starts at ${Math.round(d.freeWatts)} W · + / − as you go</small></span><span class="arrow">→</span>`, 'opt primary', 'data-kind="free"')}
       ${again ? `<div style="margin-top:8px">${again}</div>` : ''}
       <div class="label">Random workout</div>
@@ -342,7 +374,34 @@ const VIEWS = {
       <div class="zones">${zones}</div>
       <div class="row"><div class="tx">Difficulty<small>Scales every block; remembered for this workout</small></div>
         ${btn('diff', '−', 'adj', 'data-arg="-1"')}<span class="val num">${Math.round(d * 100)} %</span>${btn('diff', '+', 'adj', 'data-arg="1"')}</div>
-      ${btn('start', '<span>Start</span><span class="arrow">→</span>', 'opt primary go', `data-kind="workout" data-arg="${w.id}"`)}`;
+      ${btn('start', '<span>Start</span><span class="arrow">→</span>', 'opt primary go', `data-kind="workout" data-arg="${w.id}"`)}
+      ${data.server.connected && w.id !== 'ramp-test' ? btn('tg-pick', '<span>Ride together<small>Ask a riding buddy along: same workout, same time, each at their own watts</small></span><span class="arrow">→</span>', 'opt', `data-arg="${w.id}"`) : ''}`;
+  },
+
+  /** Ride together: pick who comes along. */
+  together() {
+    const w = data.workouts.find((x) => x.id === data.togetherPick);
+    if (!w) return VIEWS.start();
+    if (buddies === null) {
+      invoke('together_buddies').then((b) => { buddies = b || { buddies: [] }; render(); }).catch((e) => { buddies = { error: String(e) }; render(); });
+    }
+    const list = buddies && buddies.buddies;
+    const body = buddies === null ? '<p class="sub"><span class="spin"></span>Looking up your riding buddies…</p>'
+      : buddies.error ? `<p class="note err">${esc(buddies.error)}</p>`
+        : !list.length ? '<p class="sub">No riding buddies yet. On the WattForge website, open <b>Together</b> and ask a rider: once they accept, you can ride together.</p>'
+          : list.map((b) => btn('tg-tick', `<span>${esc(b.name)}</span><span class="tick">${chosen.has(b.id) ? '✓' : ''}</span>`, 'opt' + (chosen.has(b.id) ? ' on' : ''), `data-arg="${b.id}"`)).join('');
+    return `${header('Ride together', 'workout')}
+      <p class="sub"><b>${esc(w.name)}</b> · ${mins(w.total)}. Everyone rides the same workout at the same time, each at their own base watt and difficulty.
+        If someone pauses, the workout waits for them.</p>
+      ${body}${tgErr ? `<p class="note err">${esc(tgErr)}</p>` : ''}
+      ${list && list.length ? btn('tg-ask', tgBusy ? '<span class="spin"></span>Asking…' : '<span>Ask and start</span><span class="arrow">→</span>', 'opt primary go', chosen.size && !tgBusy ? '' : 'disabled') : ''}
+      <p class="note">Warm up while you wait: the workout starts with a 3-2-1 once everyone has joined and is pedalling.</p>`;
+  },
+
+  /** A buddy asks you along (opens by itself when the invite comes in). */
+  invite() {
+    const cards = togetherCards();
+    return `${header('Ride together')}${cards || '<p class="sub">Nothing waiting.</p>'}`;
   },
 
   ride() {
@@ -356,7 +415,8 @@ const VIEWS = {
       </div>
       <div class="row" style="margin-top:8px"><div class="tx" id="radjl"></div>
         ${btn('adj', '−', 'adj', 'data-arg="-1"')}<span class="val num" id="radj"></span>${btn('adj', '+', 'adj', 'data-arg="1"')}</div>
-      ${s.mode === 'workout' ? `<div class="twobtn">${btn('skip', '<span id="rskip">Skip block</span>', 'opt')}${btn('extend', '+1 min', 'opt', 'id="rext"')}</div>` : ''}
+      ${togetherRide()}
+      ${s.mode === 'workout' && !(data && data.together && data.together.session) ? `<div class="twobtn">${btn('skip', '<span id="rskip">Skip block</span>', 'opt')}${btn('extend', '+1 min', 'opt', 'id="rext"')}</div>` : ''}
       <div style="margin-top:8px">
         ${btn('go', '<span>Gear<small id="rgear"></small></span><span class="arrow">→</span>', 'opt', 'data-arg="gear"')}
         ${btn('go', '<span>Settings<small>Pop-ups, auto-pause, base watt, Strava</small></span><span class="arrow">→</span>', 'opt', 'data-arg="settings"')}
@@ -392,6 +452,8 @@ const VIEWS = {
         ${btn('guard', '', 'toggle' + (d.cadenceGuard ? ' on' : ''))}</div>
       <div class="row"><div class="tx">Max heart rate<small>For heart-rate zones in the widget and ride summary. ${d.maxHr ? '' : 'Off: tap + to set it.'}</small></div>
         ${btn('maxhr', '−', 'adj', 'data-arg="-1"')}<span class="val num">${d.maxHr || 'Off'}</span>${btn('maxhr', '+', 'adj', 'data-arg="1"')}</div>
+      <div class="row"><div class="tx">Heart-rate limit<small>${d.hrLimit ? `Above ${d.hrLimit} bpm the watts ease down until your heart rate is back under. Every ride.` : 'Off: tap + to set one. Above it the watts ease down until your heart rate is back under.'}</small></div>
+        ${btn('hrlimit', '−', 'adj', 'data-arg="-1"')}<span class="val num">${d.hrLimit || 'Off'}</span>${btn('hrlimit', '+', 'adj', 'data-arg="1"')}</div>
       <div class="row"><div class="tx">Auto-pause<small>When you stop pedalling for…</small></div>
         <div class="seg">${ap.map(([v, l]) => btn('autopause', l, d.autoPause === v ? 'on' : '', `data-arg="${v}"`)).join('')}</div></div>
       <div class="row"><div class="tx">Base watt<small>About the hardest you could hold for an hour</small></div>
@@ -584,6 +646,7 @@ const ACT = {
   theme: async (a) => { await invoke('set_settings', { theme: a }); render(true); },
   shadow: async () => { await invoke('set_settings', { strongShadow: !data.strongShadow }); render(true); },
   guard: async () => { await invoke('set_settings', { cadenceGuard: !data.cadenceGuard }); render(true); },
+  hrlimit: async (a) => { const v = data.hrLimit ? data.hrLimit + 2 * a : 160; await invoke('set_settings', { hrLimit: v < 100 ? 0 : v }); render(true); },
   maxhr: async (a) => { const v = data.maxHr ? data.maxHr + +a : 185; await invoke('set_settings', { maxHr: v < 100 ? 0 : v }); render(true); },
   skip: () => invoke('skip_block'),
   extend: () => invoke('extend_block', { secs: 60 }),
@@ -613,6 +676,22 @@ const ACT = {
   folder: () => invoke('open_rides_folder'),
   'reset-layout': () => invoke('reset_layout'),
   quit: () => invoke('quit'),
+  'tg-pick': (a) => { buddies = null; chosen = new Set(); tgErr = ''; return invoke('together_pick', { id: a }); },
+  'tg-tick': (a) => { const id = +a; if (chosen.has(id)) chosen.delete(id); else chosen.add(id); render(); },
+  'tg-ask': async () => {
+    tgBusy = 'ask'; tgErr = ''; render();
+    try { await invoke('together_invite', { id: data.togetherPick, buddies: [...chosen] }); }
+    catch (e) { tgErr = String(e); }
+    tgBusy = ''; render();
+  },
+  'tg-join': async (a) => {
+    tgBusy = a; tgErr = ''; render();
+    try { await invoke('together_join', { id: a }); }
+    catch (e) { tgErr = String(e); }
+    tgBusy = ''; render();
+  },
+  'tg-no': (a) => invoke('together_decline', { id: a }),
+  'tg-go': () => invoke('together_go').catch((e) => { tgErr = String(e); render(); }),
 };
 
 // Connect Strava / the account: the browser can take a few seconds to come up on the Pi, so say so at
@@ -674,6 +753,14 @@ listen('update', ({ payload }) => {
   if (!data) return;
   data.update = payload;
   if (['connect', 'start', 'settings'].includes(view.panel)) render();
+});
+listen('together', ({ payload }) => {
+  if (!data) return;
+  const before = togetherKey(), cards = JSON.stringify([data.together && data.together.invites, data.together && data.together.events, data.together && data.together.error]);
+  data.together = payload;
+  const after = togetherKey(), cards2 = JSON.stringify([payload.invites, payload.events, payload.error]);
+  if (['connect', 'start', 'invite'].includes(view.panel) && cards !== cards2) render();
+  else if (view.panel === 'ride' && before !== after) render();
 });
 listen('workouts', () => { if (['start', 'workouts', 'settings'].includes(view.panel)) render(true); });
 listen('server', ({ payload }) => {

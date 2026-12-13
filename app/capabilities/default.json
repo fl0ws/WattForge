@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Corner, panel and ride widgets",
-  "windows": ["corner", "panel", "power", "step", "workout"],
+  "windows": ["corner", "panel", "power", "step", "workout", "together"],
   "permissions": ["core:default"]
 }

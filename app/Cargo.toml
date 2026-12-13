@@ -1,6 +1,6 @@
 [package]
 name = "wattforge"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "ERG workouts whose panels float on top of whatever you're watching"
 publish = false

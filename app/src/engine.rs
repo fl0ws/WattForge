@@ -26,6 +26,11 @@ const LOW_CAD_MIN: f64 = 0.6;
 /// Ramp test: it's over when the cadence stays below this for `TEST_FAIL_S`.
 const TEST_FAIL_RPM: f64 = 55.0;
 const TEST_FAIL_S: f64 = 5.0;
+/// Heart-rate limit: above it the ERG target eases off by this much a second (down to
+/// `HR_MIN` of it), and comes back by `HR_BACK` a second once the heart rate is under it again.
+const HR_EASE: f64 = 0.01;
+const HR_BACK: f64 = 0.02;
+const HR_MIN: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,6 +85,12 @@ pub struct Engine {
     guard_k: f64,
     /// Ramp test: the rider couldn't hold it any more (cool-down now).
     test_done: bool,
+    /// Riding together: the shared workout clock is stopped (someone paused, or the 3-2-1).
+    /// The rider keeps their current target and may pedal on, but the workout doesn't move.
+    pub group_hold: bool,
+    /// Heart-rate limit (setting; None = off).
+    pub hr_limit: Option<u8>,
+    hr_k: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -122,6 +133,17 @@ pub struct Snapshot {
     pub test_done: bool,
     /// Heart-rate zone 1..5 (0 = no max HR set or no heart rate).
     pub hr_zone: u8,
+    /// The heart-rate limit is easing the target off right now.
+    pub hr_easing: bool,
+    pub hr_limit: Option<u8>,
+    /// Riding together: the shared clock is stopped.
+    pub group_hold: bool,
+    /// Turning the pedals right now (a few seconds' grace).
+    pub pedalling: bool,
+    /// Effort for the course strip when riding together: what the plan asks of this rider (with
+    /// their difficulty, before low-cadence / heart-rate easing, so those count as riding the plan);
+    /// the 3 s power in ERG-off blocks. A fraction of the rider's own base watt.
+    pub course_eff: f64,
 }
 
 /// Bring the full widgets out with the small widget showing: the last 5 s of a step and the
@@ -170,6 +192,9 @@ impl Engine {
             low_for: 0.0,
             guard_k: 1.0,
             test_done: false,
+            group_hold: false,
+            hr_limit: None,
+            hr_k: 1.0,
         }
     }
 
@@ -189,6 +214,21 @@ impl Engine {
         self.low_for = 0.0;
         self.guard_k = 1.0;
         self.test_done = false;
+        self.group_hold = false;
+        self.hr_k = 1.0;
+    }
+
+    /// Riding together: put the workout clock where the shared one is.
+    pub fn set_clock(&mut self, t: f64) {
+        if self.mode != Mode::Workout {
+            return;
+        }
+        self.t = t.clamp(0.0, self.total);
+        self.finished = self.t >= self.total;
+    }
+
+    pub fn clock(&self) -> f64 {
+        self.t
     }
 
     fn test(&self) -> &str {
@@ -371,7 +411,7 @@ impl Engine {
             _ => {}
         }
 
-        if self.pause == Pause::None && !self.finished {
+        if self.pause == Pause::None && !self.finished && !self.group_hold {
             self.t += dt;
             self.kj += s.power * dt / 1000.0;
             self.ease = (self.ease + dt / EASE_IN_S).min(1.0);
@@ -414,6 +454,18 @@ impl Engine {
             self.low_for = 0.0;
         }
         self.trainer.set_erg(!free);
+        // Heart-rate limit: above it the target eases off until the heart rate is back under.
+        match self.hr_limit {
+            Some(lim) if self.hr_ok && self.last.hr > 0.0 && self.pause == Pause::None && !self.finished && !free => {
+                if self.last.hr > lim as f64 {
+                    self.hr_k = (self.hr_k - HR_EASE * dt).max(HR_MIN);
+                } else if self.last.hr < lim as f64 - 2.0 {
+                    self.hr_k = (self.hr_k + HR_BACK * dt).min(1.0);
+                }
+            }
+            Some(_) if self.pause == Pause::None => {}
+            _ => self.hr_k = 1.0,
+        }
 
         let goal = self.step_target();
         self.target = if self.finished {
@@ -421,7 +473,7 @@ impl Engine {
         } else if self.pause != Pause::None {
             goal * 0.4
         } else {
-            goal * (0.4 + 0.6 * self.ease) * self.guard_k
+            goal * (0.4 + 0.6 * self.ease) * self.guard_k * self.hr_k
         };
         self.trainer.set_target(self.target);
     }
@@ -473,6 +525,20 @@ impl Engine {
             hr_zone: match self.max_hr {
                 Some(m) if self.hr_ok && self.last.hr > 0.0 => crate::recorder::hr_zone(self.last.hr.round() as u8, m) as u8 + 1,
                 _ => 0,
+            },
+            hr_easing: self.hr_k < 0.99,
+            hr_limit: self.hr_limit,
+            group_hold: self.group_hold,
+            pedalling: self.mode != Mode::Idle && self.still_for < 2.0 && self.last.cadence >= PEDALING_RPM * 0.5,
+            course_eff: {
+                let free = self.step_index().is_some_and(|i| self.steps[i].free);
+                if self.pause != Pause::None || self.ftp <= 0.0 {
+                    0.0
+                } else if free || self.mode == Mode::Free {
+                    self.smoothed_power() / self.ftp
+                } else {
+                    self.step_target() / self.ftp
+                }
             },
         }
     }
@@ -645,6 +711,51 @@ mod tests {
         e.guard = false;
         run(&mut e, 2.0);
         assert!(!e.snapshot().easing && e.snapshot().target == 200.0);
+    }
+
+    #[test]
+    fn group_hold_stops_the_clock_but_not_the_target() {
+        let mut e = Engine::new(Box::new(SimTrainer::new()), 200.0, 10.0);
+        let w = builtins().into_iter().find(|w| w.id == "over-unders").unwrap();
+        e.start_workout(w, 1.0);
+        run(&mut e, 20.0);
+        let t = e.snapshot().t;
+        let target = e.snapshot().target;
+        e.group_hold = true;
+        run(&mut e, 10.0);
+        let s = e.snapshot();
+        assert_eq!(s.t, t, "the shared clock is stopped");
+        assert_eq!(s.pause, Pause::None);
+        assert!((s.target - target).abs() < 1.0, "the rider keeps their target");
+        e.group_hold = false;
+        e.set_clock(100.0);
+        run(&mut e, 1.0);
+        assert!((e.snapshot().t - 101.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn heart_rate_limit_eases_the_target_off() {
+        struct Hr(f64);
+        impl Trainer for Hr {
+            fn name(&self) -> &str {
+                "hr"
+            }
+            fn set_target(&mut self, _w: f64) {}
+            fn tick(&mut self, _dt: f64) -> Sample {
+                Sample { power: 200.0, cadence: 90.0, hr: self.0 }
+            }
+        }
+        let mut e = Engine::new(Box::new(Hr(170.0)), 200.0, 10.0);
+        e.hr_limit = Some(160);
+        e.start_free(200.0);
+        run(&mut e, 20.0);
+        let s = e.snapshot();
+        assert!(s.hr_easing);
+        assert!(s.target < 200.0 * 0.9 && s.target >= 200.0 * HR_MIN - 1.0, "{}", s.target);
+        assert!((s.course_eff - 1.0).abs() < 0.01, "easing for heart rate still counts as riding the plan");
+        e.hr_limit = None;
+        run(&mut e, 1.0);
+        assert!(!e.snapshot().hr_easing);
     }
 
     #[test]

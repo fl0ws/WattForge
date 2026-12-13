@@ -111,8 +111,11 @@ const BADGES = { manual: 'PAUSED', auto: 'AUTO-PAUSED', waiting: 'START PEDALLIN
 function renderStep(s) {
   const st = s.steps[s.stepIndex], nb = s.steps[s.stepIndex + 1];
   // Notices that only matter while riding: ERG off for this block, low-cadence protection.
-  const soft = s.pause === 'none' && !s.finished && (s.easing ? 'SPIN FASTER · EASING OFF' : st && st.free ? 'ERG OFF · SHIFT YOURSELF' : '');
-  const badge = s.finished ? 'DONE' : BADGES[s.pause] || soft;
+  const soft = s.pause === 'none' && !s.finished && (s.easing ? 'SPIN FASTER · EASING OFF'
+    : s.hrEasing ? `HEART RATE OVER ${s.hrLimit} · EASING OFF` : st && st.free ? 'ERG OFF · SHIFT YOURSELF' : '');
+  // Riding together: the shared clock is stopped (someone paused) or counting down.
+  const group = s.groupHold && s.pause === 'none' && !s.finished ? (window.GROUP_BADGE || 'ON HOLD · TOGETHER') : '';
+  const badge = s.finished ? 'DONE' : BADGES[s.pause] || group || soft;
   vis('badge', !badge);
   txt('badge', badge || '');
   if (!same('badge#done', s.finished)) $('badge').classList.toggle('done', s.finished);
@@ -257,6 +260,12 @@ for (const ev of ['pointerdown', 'pointerup', 'pointerleave']) el.addEventListen
 // Widgets have no devtools handy: send page errors to the terminal.
 window.addEventListener('error', (e) => invoke('log', { msg: `JS error: ${e.message} @${e.lineno}` }));
 listen('ride', ({ payload }) => onState(payload));
+// Riding together: who the shared clock waits for (the step widget's badge says so).
+listen('together', ({ payload }) => {
+  const c = payload && payload.session && payload.session.clock;
+  window.GROUP_BADGE = !c ? '' : c.count ? `TOGETHER IN ${Math.ceil(c.count)}` : c.held && c.held.length
+    ? `ON HOLD · ${c.held.join(', ').toUpperCase()}` : payload.session.pending && payload.session.pending.length ? 'WAITING FOR ' + payload.session.pending.join(', ').toUpperCase() : '';
+});
 // "Stronger shadow" setting (bright films): thicker outline + a soft dark patch behind the widget.
 const look = (l) => { document.body.classList.toggle('strong', !!l.strongShadow); for (const c of String(l.dev || '').split(/\s+/).filter(Boolean)) document.body.classList.add(c); fit(); repaintAll(); };
 listen('look', ({ payload }) => look(payload));

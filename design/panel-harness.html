@@ -43,6 +43,16 @@
     target: 190, stepTarget: 192, power: 188, cadence: 88, hr: 142, kj: 92, stepIndex: t < 360 ? 0 : t < 600 ? 1 : 2,
     steps, traceLen: 0, traceLast: null, trainer: 'sim', pedaling: true, trainerOk: fake.gear.trainer.link === 'ok', hrOk: fake.gear.hr.link === 'ok' });
   let t = 350;
+  // Riding together (?together=1): an invite and a planned ride on the start screens; while riding, a session.
+  if (Q.get('together') === '1') {
+    fake.data.together = {
+      invites: [{ id: 'inv1', host: 'Jonas', name: 'Over-unders 5×4', workoutId: 'over-unders', total: 2760 }],
+      events: [{ id: 'ev1', host: 'Thomas', name: 'Sweet spot 3×10', workoutId: 'ss', total: 3600, startsAt: Math.round(Date.now() / 1000) + 600, riders: ['Jonas'] }],
+      session: fake.view.riding ? { id: 's1', host: 'Thomas', hostMe: true, workout: { name: 'Over-unders 5×4' }, clock: { ran: false, running: false, count: 0, held: [] },
+        riders: [{ id: 1, name: 'Thomas', me: true }, { id: 2, name: 'Jonas' }], pending: ['Anna'] } : null,
+      error: '',
+    };
+  }
   window.__TAURI__ = {
     core: {
       invoke: async (cmd, args) => {
@@ -60,6 +70,8 @@
         if (cmd === 'view') return setTimeout(() => emit('view', { ...fake.view }));
         if (cmd === 'panel') { fake.view.panel = args.view; return setTimeout(() => emit('view', { ...fake.view })); }
         if (cmd === 'snapshot') return fakeRide(t);
+        if (cmd === 'together_buddies') return { buddies: [{ id: 2, name: 'Jonas' }, { id: 3, name: 'Anna' }], incoming: [], outgoing: [], riders: [] };
+        if (cmd === 'together_pick') { fake.data.togetherPick = args.id; fake.view.panel = 'together'; return setTimeout(() => emit('view', { ...fake.view })); }
         return null;
       },
     },

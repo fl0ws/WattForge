@@ -58,7 +58,7 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
   own settings (bottom-left corner: Home + quick controls that pop up over the film); WattForge owns
   the bottom-right corner and never knows what plays. Home keeps the streaming tab open, so
   "Continue" resumes the film. Mockup: `design/kiosk.html`.
-- **Ride together (decided 2026-12-13, not built yet)**: mockup `design/together.html` (opens straight from disk: `python3 design/together-pack.py`
+- **Ride together (decided 2026-12-13, built 2026-12-13; not yet ridden by two real riders)**: mockup `design/together.html` (opens straight from disk: `python3 design/together-pack.py`
   bakes the app/ui files into it, run it again after changing app/ui; states: riding, paused, 3-2-1, 3 riders, invite, small). riding *together*, never a race (riders differ a lot
   in fitness; the owner's brother has sarcoidosis). Voice stays on a phone call; no leaderboard, no winner.
   - Buddies: riders add each other on the website (request + accept); only buddies can invite you and only
@@ -81,6 +81,22 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
     under; the widget says so. (No watt cap.)
   - Transport: both apps post their state to the server every ~2 s and read the partners' (polling is fine
     for 2-4 riders).
+  - How it's built: server `/api/buddies`, `/api/events`, `/api/together` (docstring in wfserver.py; live
+    sessions in memory, so a server restart/deploy ends them and the apps ride on alone). The server owns
+    the shared clock (`sess_tick`): it runs while every rider who has started is pedalling (status
+    `riding`; silent > 15 s counts as not, > 2 min = left behind), 3 s count before it (re)starts; invite
+    rides wait for unanswered invites (10 min, or the host's "Start without them" = `/go`), planned rides
+    for their time. App: `together.rs` (follows the shared clock: jump if > 2 s off, else drift; course
+    distance at 10 m/s × effort^(1/3) with a rubber band to the others' mean, capped ±200 m; effort bars
+    every 3 s) + `together_loop` in main.rs (post every 2 s while riding together, else poll every 5 s with
+    the panel open / 15 s closed; a new invite opens the `invite` view unless riding). Engine:
+    `group_hold` (clock stopped, target kept), `set_clock`, `course_eff`, `hr_limit` (eases 1 %/s down to
+    50 %). Widget window `together` (`ui/together.*`, draggable, big with full widgets, one line with
+    the small one). Panel: workout details -> Ride together -> pick buddies (`together` view); invite and
+    planned-ride cards on connect/start/`invite`; ride menu: who you ride with, no Skip/+1 min. Finish (or
+    starting another ride) leaves. Website: Together tab (`editor/together.js`: buddies, planned rides
+    from the rider's server workouts; the dashboard lists upcoming ones). Dev: `--start
+    together:<workout>:<buddy user id>` asks a buddy and starts; `WF_TOGETHER_JOIN=1` joins the first invite.
 - **Later** (don't design against it): Bluetooth bar button. More sync targets (intervals.icu, TrainingPeaks via FIT).
 
 ## Planned architecture
@@ -94,7 +110,7 @@ Tauri 2: Rust core + web UI (system webview: WebKitGTK on Linux, WebView2 on Win
 ## The app (`app/`, Tauri 2, no Node: the UI is plain HTML/JS in `app/ui/`)
 ```
 cd app && cargo run                         # corner button bottom-right; first start opens the setup
-cargo run -- --start free                   # dev: start right away (free | workout:<id> | random:<min>)
+cargo run -- --start free                   # dev: start right away (free | workout:<id> | random:<min> | together:<workout>:<buddy id>)
 WF_SPEED=6 cargo run -- --start workout:over-unders   # dev: ride clock 6x faster
 XDG_CONFIG_HOME=/tmp/x XDG_DATA_HOME=/tmp/x cargo run # dev: fresh settings + rides (clean first start)
 cargo test                                  # engine, gear, BLE parsing, recorder, FIT, Strava connect page
@@ -412,3 +428,7 @@ IsViewable; `strace -f -tt` finds such waits (a 25 s gap = D-Bus timeout). The o
 - [x] 2026-12-07 server deployed: https://wattforge.bricksandbytes.dk (first invite made for the owner).
 - [ ] Garmin FIT flow; more sync targets.
 - [x] 2026-12-07 widgets + corner restyled as Bare HUD. Not yet: the panel, real-film check.
+- [x] 2026-12-13 ride together: buddies, invites, planned rides, shared clock + pause, Together widget,
+  course strip, heart-rate limit. Tested: server tests, the app against a local server with a scripted
+  second rider (both directions, pause/3-2-1), website + panel views in the browser. Not yet: two real
+  apps on two machines, the Pi.

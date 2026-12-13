@@ -39,6 +39,8 @@ pub struct Config {
     pub cadence_guard: bool,
     /// For heart-rate zones (Z1..Z5 = <60/70/80/90 % / above).
     pub max_hr: Option<u8>,
+    /// Heart-rate limit: above it the ERG target eases off until the heart rate is back under.
+    pub hr_limit: Option<u8>,
     pub gear: Remembered,
     pub strava: Strava,
     /// The rider's own WattForge server (workouts made in the editor).
@@ -119,6 +121,7 @@ impl Default for Config {
             theme: "light".into(),
             cadence_guard: true,
             max_hr: None,
+            hr_limit: None,
             gear: Remembered::default(),
             strava: Strava { auto_upload: true, ..Default::default() },
             workout_server: WorkoutServer::default(),

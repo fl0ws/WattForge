@@ -264,3 +264,23 @@ a.btn { color: inherit; text-decoration: none; }
 .themebtn { width: 34px; height: 34px; border: 1px solid var(--line2); border-radius: 4px; display: grid; place-items: center; color: var(--dim); }
 .themebtn svg { width: 18px; height: 18px; }
 :root:not([data-theme="dark"]) .card, :root:not([data-theme="dark"]) .ride, :root:not([data-theme="dark"]) .one { box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+
+/* Riding together (#together) */
+.tgg { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; max-width: 1100px; margin: 0 auto; align-items: start; }
+.tgg h2 { margin: 0 0 6px; font: 600 22px PlexCond; }
+.tgg .label { margin: 18px 0 4px; }
+.tgg .rowx { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.tgg .label + .rowx { border-top: 0; }
+.tgg .rowx .tx { flex: 1; min-width: 0; }
+.tgg .rowx small { display: block; color: var(--faint); font: 400 12px PlexMono, monospace; margin-top: 2px; }
+.tgg .av.sm { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 600 14px Plex; color: #140a00; background: var(--accent); flex: none; }
+.planf { margin-top: 10px; display: grid; gap: 10px; }
+.planf .lab { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
+.planf select, .planf input[type=date], .planf input[type=time] { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--s1); color: var(--text); }
+.planf .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.planf .pals { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.planf .chk { display: flex; align-items: center; gap: 6px; }
+.planf .err { color: var(--bad, #d33); margin: 0; min-height: 0; }
+.planf .btn { justify-self: start; }
+.rec .with { display: block; width: auto; text-align: left; }
+@media (max-width: 860px) { .tgg { grid-template-columns: 1fr; } }

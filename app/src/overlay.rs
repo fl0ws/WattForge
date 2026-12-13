@@ -17,7 +17,9 @@ use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, Web
 pub const WIDGETS: [&str; 3] = ["power", "step", "workout"];
 pub const CORNER: &str = "corner";
 pub const PANEL: &str = "panel";
-pub const ALL: [&str; 5] = ["power", "step", "workout", CORNER, PANEL];
+/// Riding together: the partners' widget (shown in both full and small mode).
+pub const TOGETHER: &str = "together";
+pub const ALL: [&str; 6] = ["power", "step", "workout", TOGETHER, CORNER, PANEL];
 
 /// Distance from the screen edges (logical px).
 const MARGIN: f64 = 24.0;
@@ -44,6 +46,7 @@ fn estimate(label: &str) -> (f64, f64) {
         "step" => (400.0, 150.0),
         CORNER => (72.0, 72.0),
         PANEL => (460.0, 400.0),
+        TOGETHER => (1060.0, 470.0),
         _ => (900.0, 180.0),
     }
 }
@@ -65,6 +68,8 @@ pub fn default_position(app: &AppHandle, label: &str) -> (i32, i32) {
     match label {
         "power" => (mx + px(MARGIN), my + px(MARGIN)),
         "step" => (mx + mw - px(w + MARGIN), my + px(MARGIN)),
+        // Right side, under the step widget.
+        TOGETHER => (mx + mw - px(w + MARGIN), my + (mh as f64 * 0.30) as i32),
         _ => (mx + mw - px(MARGIN + CORNER_BUTTONS + 16.0 + w), my + mh - px(h + MARGIN)),
     }
 }
@@ -75,6 +80,7 @@ pub fn create(app: &AppHandle, label: &str, pos: (i32, i32)) -> tauri::Result<We
     let page = match label {
         CORNER => "corner.html",
         PANEL => "panel.html",
+        TOGETHER => "together.html",
         _ => "overlay.html",
     };
     let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))

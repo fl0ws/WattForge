@@ -2,6 +2,7 @@
 // rides (sent from WattForge with Save), totals, personal records and milestones. Everything is
 // worked out here from GET api/rides, so weeks and days follow the browser's own clock.
 import { ZONES, zoneOf } from './formats.js';
+import { eventsCard } from './together.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const LOC = 'en-GB';
@@ -257,10 +258,10 @@ let period = 'month';
 export async function dashboard(el, { req, me, ftp, rideId }) {
   const myName = me?.display || me?.name || '';
   el.innerHTML = '<p class="fine dashload">Loading your rides…</p>';
-  let list, plan;
+  let list, plan, events;
   try {
     const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-    [list, plan] = await Promise.all([req('GET', 'api/rides'), req('GET', `api/plan?from=${today}&days=7`).catch(() => [])]);
+    [list, plan, events] = await Promise.all([req('GET', 'api/rides'), req('GET', `api/plan?from=${today}&days=7`).catch(() => []), req('GET', 'api/events').catch(() => [])]);
   } catch (e) {
     el.innerHTML = `<p class="fine">Couldn't load your rides (${esc(e.message)}).</p>`;
     return;
@@ -284,6 +285,7 @@ export async function dashboard(el, { req, me, ftp, rideId }) {
     </div>
     <div class="col c">${center}</div>
     <div class="col r">
+      ${eventsCard(events, myName)}
       ${plan.length ? `<section class="card"><div class="label">Coming up</div>${plan.map((p) => `<a class="rec" href="#workouts=${encodeURIComponent(p.workout)}"><span>${esc(p.name)}</span><small>${new Date(p.day + 'T12:00').toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short' })}</small></a>`).join('')}</section>` : ''}
       <section class="card"><div class="label">Totals</div><div id="tots">${totalsCard(a, period)}</div></section>
       <section class="card"><div class="label">Personal records</div>${recordsCard(a)}</section>

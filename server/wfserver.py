@@ -32,6 +32,20 @@ sends it once (POST /api/pair/claim) and gets a device key (Bearer) back.
   GET    /api/plan?from=YYYY-MM-DD&days=N  your training plan: [{id, day, workout, name, total}]
   POST   /api/plan {day, workout}         put a workout on a day; DELETE /api/plan/<id>
 
+Riding together (buddies see each other's live effort; only buddies can invite you):
+  GET    /api/buddies                     {buddies, incoming, outgoing, riders}: [{id, name}]
+  POST   /api/buddies {user}              ask a rider (if they asked you already: you're buddies)
+  POST   /api/buddies/<id>/accept         DELETE /api/buddies/<id>  (decline / cancel / remove)
+  GET    /api/events                      planned rides you host or are asked to
+  POST   /api/events {workout, start, invite: [user ids]}   DELETE /api/events/<id> (host)
+  GET    /api/together                    (app, ~every 5 s when idle) {invites, events, session}
+  POST   /api/together {workout, invite}  start a ride together (workout = the full workout + id)
+  POST   /api/together/<id>/join {diff}   /decline  /leave  /go (host: don't wait for the rest)
+  POST   /api/together/<id>/state {status, eff, ceff, zone, diff, dist, eased}   (~every 2 s while
+         riding) -> the session: the shared clock {pos, running, count, held} + every rider's line
+  Sessions live in memory (a restart ends them; the apps ride on alone). The workout clock runs
+  only while every rider who started is pedalling; when they all are again: 3 s count, then on.
+
 Data: $WF_DATA (default ./data): wattforge.db + rides/<user id>/<ride id>.fit. Workouts from the
 first version (files in data/workouts/) go to the first account that joins.
 """
@@ -128,6 +142,12 @@ CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, user_id INTEGER NOT NUL
   workout_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rides (user_id INTEGER NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL,
   uploaded INTEGER NOT NULL, PRIMARY KEY (user_id, id));
+CREATE TABLE IF NOT EXISTS buddies (a INTEGER NOT NULL, b INTEGER NOT NULL, created INTEGER NOT NULL,
+  accepted INTEGER, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, host INTEGER NOT NULL, workout_id TEXT NOT NULL,
+  start INTEGER NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS event_riders (event_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  PRIMARY KEY (event_id, user_id));
 """
 
 _db_lock = threading.Lock()
@@ -341,6 +361,179 @@ def one(uid, wid):
     return workout_json(r, uid) if r else None
 
 
+# ---------- riding together ----------
+
+def buddy_ids(uid):
+    return {r["o"] for r in q("SELECT CASE WHEN a = ? THEN b ELSE a END AS o FROM buddies WHERE (a = ? OR b = ?) AND accepted IS NOT NULL",
+                              uid, uid, uid)}
+
+
+def user_name(uid):
+    u = q1("SELECT * FROM users WHERE id = ?", uid)
+    return shown(u) if u else "?"
+
+
+def buddies_json(uid):
+    rows = q("SELECT * FROM buddies WHERE a = ? OR b = ?", uid, uid)
+    out = {"buddies": [], "incoming": [], "outgoing": [], "riders": []}
+    known = {uid}
+    for r in rows:
+        other = r["b"] if r["a"] == uid else r["a"]
+        known.add(other)
+        kind = "buddies" if r["accepted"] else ("outgoing" if r["a"] == uid else "incoming")
+        out[kind].append({"id": other, "name": user_name(other)})
+    for u in q("SELECT * FROM users ORDER BY created"):
+        if u["id"] not in known:
+            out["riders"].append({"id": u["id"], "name": shown(u)})
+    for v in out.values():
+        v.sort(key=lambda x: x["name"].lower())
+    return out
+
+
+def block_secs(b):
+    if b.get("type") == "repeat":
+        return b["count"] * sum(block_secs(c) for c in b["blocks"])
+    return b["dur"]
+
+
+def clean_session_workout(w):
+    c = clean(w)
+    wid = str(w.get("id") or "workout")[:80]
+    total = sum(block_secs(b) for b in c["blocks"])
+    if total > 6 * 3600:
+        raise ValueError("that workout is too long to ride together")
+    out = {"id": wid, "name": c["name"], "description": c["description"], "blocks": c["blocks"], "total": total}
+    if w.get("test"):
+        raise ValueError("the ramp test is ridden alone")
+    return out
+
+
+COUNT_S = 3.0      # the 3-2-1 before the clock (re)starts
+STALE_S = 15.0     # no state for this long: counts as not pedalling
+GONE_S = 120.0     # ... and for this long: out of the ride (the others go on)
+INVITE_S = 600.0   # an invite nobody answered stops holding the start after this
+LOBBY_S = 900      # events show (and can be joined) from 15 minutes before
+STATUSES = ("waiting", "riding", "paused", "lost")
+
+_sess = {}
+_sess_lock = threading.Lock()
+
+
+def _f(v, lo, hi, default=0.0):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else default
+
+
+def sess_tick(s, t):
+    """Bring the shared clock up to time t (call with _sess_lock held)."""
+    if s["done"]:
+        return
+    if s["running"]:
+        s["pos"] += t - s["at"]
+    elif s["count_until"] and t >= s["count_until"]:
+        s["pos"] += t - s["count_until"]
+        s["running"], s["count_until"], s["ran"] = True, 0.0, True
+    s["at"] = t
+    if s["pos"] >= s["workout"]["total"]:
+        s["pos"], s["running"], s["done"] = s["workout"]["total"], False, True
+        return
+    live = [m for m in s["members"].values() if m["joined"] and not m["left"] and t - m["last"] < GONE_S]
+    # Before the first start everybody who joined counts; later, only those who have ridden
+    # (someone dropping in late doesn't stop the others while they get going).
+    gate_riders = [m for m in live if m["started"] or not s["ran"]]
+    pending = [m for m in s["members"].values() if not m["joined"] and not m["declined"]
+               and t - m["invited"] < INVITE_S] if not s["event"] and not s["ran"] else []
+    pedalling = lambda m: m["status"] == "riding" and t - m["last"] < STALE_S
+    go = bool(gate_riders) and all(pedalling(m) for m in gate_riders) and not pending and t >= s["not_before"]
+    s["held"] = [m["name"] for m in gate_riders if not pedalling(m)]
+    if s["running"] and not go:
+        s["running"] = False
+    elif not s["running"] and not s["count_until"] and go:
+        s["count_until"] = t + COUNT_S
+    elif s["count_until"] and not go:
+        s["count_until"] = 0.0
+
+
+def sess_view(s, uid, t):
+    me = s["members"].get(uid)
+    riders = []
+    for m in s["members"].values():
+        if not m["joined"] or m["left"]:
+            continue
+        status = m["status"] if t - m["last"] < STALE_S else ("lost" if t - m["last"] < GONE_S else "gone")
+        riders.append({"id": m["id"], "name": m["name"], "me": m["id"] == uid, "status": status,
+                       "eff": m["eff"], "ceff": m["ceff"], "zone": m["zone"], "diff": m["diff"], "dist": m["dist"],
+                       "eased": m["eased"], "started": m["started"]})
+    pending = [m["name"] for m in s["members"].values() if not m["joined"] and not m["declined"]
+               and t - m["invited"] < INVITE_S]
+    return {"id": s["id"], "host": user_name(s["host"]), "hostMe": s["host"] == uid, "event": s["event"],
+            "workout": s["workout"], "startsAt": s["not_before"] or None,
+            "clock": {"pos": round(s["pos"], 2), "running": s["running"], "done": s["done"], "ran": s["ran"],
+                      "count": round(max(0.0, s["count_until"] - t), 2) if s["count_until"] else 0, "held": s["held"]},
+            "riders": riders, "pending": pending, "joined": bool(me and me["joined"] and not me["left"])}
+
+
+def new_member(uid, t):
+    return {"id": uid, "name": user_name(uid), "joined": False, "declined": False, "left": False, "invited": t,
+            "started": False, "status": "waiting", "last": 0.0, "eff": 0.0, "ceff": 0.0, "zone": 0, "diff": 1.0,
+            "dist": 0.0, "eased": False}
+
+
+def new_session(host, workout, t, event=None, not_before=0.0):
+    sid = secrets.token_urlsafe(9)
+    s = {"id": sid, "host": host, "workout": workout, "event": event, "not_before": not_before, "created": t,
+         "pos": 0.0, "at": t, "running": False, "count_until": 0.0, "ran": False, "done": False, "held": [],
+         "members": {}}
+    _sess[sid] = s
+    return s
+
+
+def sess_cleanup(t):
+    for sid in [k for k, s in _sess.items() if t - max([s["created"]] + [m["last"] for m in s["members"].values()]) > 3 * 3600]:
+        del _sess[sid]
+
+
+def event_sessions(uid, t):
+    """Planned rides of yours starting within 15 minutes (or running): make their session if needed."""
+    out = []
+    for e in q("""SELECT e.* FROM events e WHERE e.start - ? <= ? AND e.start > ? - 6 * 3600 AND
+                 (e.host = ? OR EXISTS (SELECT 1 FROM event_riders r WHERE r.event_id = e.id AND r.user_id = ?))""",
+               LOBBY_S, int(t), int(t), uid, uid):
+        s = next((x for x in _sess.values() if x["event"] == e["id"]), None)
+        if s is None:
+            w = q1("SELECT * FROM workouts WHERE id = ?", e["workout_id"])
+            if not w:
+                continue
+            try:
+                wk = clean_session_workout({"id": w["id"], "name": w["name"], "description": w["description"],
+                                            "blocks": json.loads(w["blocks"])})
+            except ValueError:
+                continue
+            if t > e["start"] + wk["total"]:
+                continue
+            s = new_session(e["host"], wk, t, event=e["id"], not_before=float(e["start"]))
+            for r in [e["host"]] + [x["user_id"] for x in q("SELECT user_id FROM event_riders WHERE event_id = ?", e["id"])]:
+                s["members"].setdefault(r, new_member(r, t))
+        if not s["done"]:
+            out.append(s)
+    return out
+
+
+def events_json(uid):
+    out = []
+    for e in q("""SELECT e.*, w.name AS wname, w.blocks AS wblocks FROM events e LEFT JOIN workouts w ON w.id = e.workout_id
+                 WHERE e.start > ? - 6 * 3600 AND (e.host = ? OR EXISTS
+                 (SELECT 1 FROM event_riders r WHERE r.event_id = e.id AND r.user_id = ?)) ORDER BY e.start""", now(), uid, uid):
+        riders = [{"id": r["user_id"], "name": user_name(r["user_id"])}
+                  for r in q("SELECT user_id FROM event_riders WHERE event_id = ?", e["id"])]
+        try:
+            total = sum(block_secs(b) for b in json.loads(e["wblocks"] or "[]"))
+        except (ValueError, KeyError, TypeError):
+            total = 0
+        out.append({"id": e["id"], "workout": e["workout_id"], "name": e["wname"] or "(workout deleted)", "total": total,
+                    "start": e["start"], "host": user_name(e["host"]), "mine": e["host"] == uid, "riders": riders})
+    return out
+
+
 # ---------- HTTP ----------
 
 class Handler(SimpleHTTPRequestHandler):
@@ -350,7 +543,8 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=EDITOR, **kw)
 
     def log_message(self, fmt, *args):
-        if not self.path.startswith("/api/"):
+        # The live ride together polls every few seconds: only its errors are worth a line.
+        if not self.path.startswith("/api/") or (self.path.startswith("/api/together") and str(args[1:2]) in ("('200',)", "('204',)")):
             return
         log(f"{self.ip()} {fmt % args}")
 
@@ -670,6 +864,142 @@ class Handler(SimpleHTTPRequestHandler):
                 if os.path.exists(fit):
                     os.remove(fit)
                 return self.reply(204)
+
+        # -- riding together: buddies
+        if path == "/api/buddies" and method == "GET":
+            return self.reply(200, buddies_json(uid))
+        if path == "/api/buddies" and method == "POST":
+            other = (self.body() or {}).get("user")
+            if not isinstance(other, int) or other == uid or not q1("SELECT 1 FROM users WHERE id = ?", other):
+                return self.reply(404, {"error": "no such rider"})
+            if q1("SELECT 1 FROM buddies WHERE a = ? AND b = ?", other, uid):
+                q("UPDATE buddies SET accepted = ? WHERE a = ? AND b = ?", now(), other, uid)
+            else:
+                q("INSERT OR IGNORE INTO buddies (a, b, created) VALUES (?, ?, ?)", uid, other, now())
+            return self.reply(200, buddies_json(uid))
+        m = re.fullmatch(r"/api/buddies/(\d+)(/accept)?", path)
+        if m:
+            other = int(m.group(1))
+            if m.group(2) and method == "POST":
+                q("UPDATE buddies SET accepted = ? WHERE a = ? AND b = ? AND accepted IS NULL", now(), other, uid)
+                return self.reply(200, buddies_json(uid))
+            if not m.group(2) and method == "DELETE":
+                q("DELETE FROM buddies WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)", uid, other, other, uid)
+                return self.reply(200, buddies_json(uid))
+
+        # -- riding together: planned rides
+        if path == "/api/events" and method == "GET":
+            return self.reply(200, events_json(uid))
+        if path == "/api/events" and method == "POST":
+            b = self.body() or {}
+            wid, start, invite = str(b.get("workout", "")), b.get("start"), b.get("invite") or []
+            if not one(uid, wid):
+                return self.reply(404, {"error": "no such workout"})
+            if not isinstance(start, int) or isinstance(start, bool) or not now() - 60 < start < now() + 366 * 86400:
+                raise ValueError("pick a time in the future")
+            pals = buddy_ids(uid)
+            if not isinstance(invite, list) or not invite or not all(isinstance(x, int) and x in pals for x in invite):
+                raise ValueError("ask at least one riding buddy")
+            if (q1("SELECT COUNT(*) AS n FROM events WHERE host = ? AND start > ?", uid, now())["n"] or 0) >= 100:
+                raise ValueError("too many planned rides")
+
+            def add(c):
+                eid = c.execute("INSERT INTO events (host, workout_id, start, created) VALUES (?, ?, ?, ?)",
+                                (uid, wid, start, now())).lastrowid
+                for x in set(invite):
+                    c.execute("INSERT INTO event_riders (event_id, user_id) VALUES (?, ?)", (eid, x))
+                return eid
+            tx(add)
+            return self.reply(200, events_json(uid))
+        m = re.fullmatch(r"/api/events/(\d+)", path)
+        if m and method == "DELETE":
+            eid = int(m.group(1))
+            if q1("SELECT 1 FROM events WHERE id = ? AND host = ?", eid, uid):
+                q("DELETE FROM events WHERE id = ?", eid)
+                q("DELETE FROM event_riders WHERE event_id = ?", eid)
+            else:  # an invited rider takes themselves off
+                q("DELETE FROM event_riders WHERE event_id = ? AND user_id = ?", eid, uid)
+            return self.reply(200, events_json(uid))
+
+        # -- riding together: the live ride
+        if path == "/api/together" and method == "GET":
+            t = time.time()
+            with _sess_lock:
+                sess_cleanup(t)
+                events = event_sessions(uid, t)
+                invites, current = [], None
+                for s in list(_sess.values()):
+                    m_ = s["members"].get(uid)
+                    if not m_ or s["done"]:
+                        continue
+                    sess_tick(s, t)
+                    if m_["joined"] and not m_["left"]:
+                        current = s
+                    elif not s["event"] and not m_["joined"] and not m_["declined"] and t - m_["invited"] < INVITE_S:
+                        invites.append(s)
+                lite = lambda s: {"id": s["id"], "host": user_name(s["host"]), "name": s["workout"]["name"], "workoutId": s["workout"]["id"],
+                                  "total": s["workout"]["total"], "startsAt": s["not_before"] or None,
+                                  "riders": [m["name"] for m in s["members"].values() if m["joined"] and not m["left"] and m["id"] != uid]}
+                return self.reply(200, {"invites": [lite(s) for s in invites],
+                                        "events": [lite(s) for s in events if s is not current],
+                                        "session": sess_view(current, uid, t) if current else None})
+        if path == "/api/together" and method == "POST":
+            b = self.body() or {}
+            w = clean_session_workout(b.get("workout") or {})
+            invite = b.get("invite") or []
+            pals = buddy_ids(uid)
+            if not isinstance(invite, list) or not invite or not all(isinstance(x, int) and x in pals for x in invite):
+                raise ValueError("pick a riding buddy")
+            t = time.time()
+            with _sess_lock:
+                for s in _sess.values():  # one ride together at a time
+                    m_ = s["members"].get(uid)
+                    if m_ and m_["joined"]:
+                        m_["left"] = True
+                s = new_session(uid, w, t)
+                s["members"][uid] = dict(new_member(uid, t), joined=True, last=t)
+                for x in set(invite):
+                    s["members"][x] = new_member(x, t)
+                sess_tick(s, t)
+                return self.reply(200, sess_view(s, uid, t))
+        m = re.fullmatch(r"/api/together/([A-Za-z0-9_-]{6,20})/(join|decline|leave|go|state)", path)
+        if m and method == "POST":
+            b = self.body() or {}
+            t = time.time()
+            with _sess_lock:
+                s = _sess.get(m.group(1))
+                m_ = s and s["members"].get(uid)
+                if not m_:
+                    return self.reply(404, {"error": "that ride together is over"})
+                act = m.group(2)
+                if act == "join":
+                    for o in _sess.values():
+                        om = o["members"].get(uid)
+                        if o is not s and om and om["joined"]:
+                            om["left"] = True
+                    m_.update(joined=True, left=False, declined=False, last=t, status="waiting",
+                              diff=_f(b.get("diff"), 0.5, 1.5, 1.0))
+                elif act == "decline":
+                    m_["declined"] = True
+                elif act == "leave":
+                    m_["left"] = True
+                elif act == "go":
+                    if s["host"] != uid:
+                        return self.reply(403, {"error": "only the one who asked can start"})
+                    for o in s["members"].values():
+                        if not o["joined"]:
+                            o["declined"] = True
+                elif act == "state":
+                    if not m_["joined"] or m_["left"]:
+                        return self.reply(409, {"error": "you're not in this ride"})
+                    st = b.get("status")
+                    m_.update(status=st if st in STATUSES else "paused", last=t,
+                              eff=_f(b.get("eff"), 0, 5), ceff=_f(b.get("ceff"), 0, 5), zone=int(_f(b.get("zone"), 0, 5)),
+                              diff=_f(b.get("diff"), 0.5, 1.5, m_["diff"]), dist=_f(b.get("dist"), 0, 1e6), eased=b.get("eased") is True)
+                    if st == "riding":
+                        m_["started"] = True
+                sess_tick(s, t)
+                return self.reply(200, sess_view(s, uid, t))
 
         # -- invites (admin)
         if path == "/api/invites" and user["admin"]:

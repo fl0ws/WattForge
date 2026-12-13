@@ -2,6 +2,7 @@
 // is served by one (server/), otherwise to this browser (localStorage).
 import { ZONES, zoneOf, flatten, totalSecs, validate, slug, toZwo, importFile } from './formats.js';
 import { dashboard } from './dashboard.js';
+import { together } from './together.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -793,9 +794,11 @@ addEventListener('hashchange', () => { if (location.hash.includes('join=')) loca
 function route() {
   const h = location.hash.slice(1);
   const dash = store.mode === 'server' && !!store.me && !h.startsWith('workouts');
+  const tog = dash && h === 'together';
   document.querySelector('.app').classList.toggle('dash', dash);
   $('nav').hidden = store.mode !== 'server' || !store.me;
-  $('nav').querySelectorAll('a').forEach((a) => a.classList.toggle('on', (a.dataset.v === 'dash') === dash));
+  $('nav').querySelectorAll('a').forEach((a) => a.classList.toggle('on', a.dataset.v === (tog ? 'together' : dash ? 'dash' : 'workouts')));
+  if (tog) return together($('main'), { req: store.req.bind(store), me: store.me });
   if (dash) return dashboard($('main'), { req: store.req.bind(store), me: store.me, ftp, rideId: new URLSearchParams(h).get('ride') });
   const id = h.startsWith('workouts=') ? decodeURIComponent(h.slice(9)) : null;
   if (id && all.some((w) => w.id === id) && (!cur || cur.id !== id)) return open(id);
