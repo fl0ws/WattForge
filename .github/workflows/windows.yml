@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Tests (informative: some may assume Linux)
+      - name: Tests (informative, some may assume Linux)
         run: cargo test
         continue-on-error: true
       - name: Build the installer
