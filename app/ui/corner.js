@@ -12,7 +12,39 @@ let view = { panel: null, out: false, riding: false };
 let gear = null;
 let ride = null;
 
-$('bike').onclick = () => invoke('bike');
+let moving = false;
+$('bike').onclick = () => { if (!moving) invoke('bike'); };
+$('done').onclick = () => invoke('corner_move', { on: false });
+
+// ---------- where the bike button is (Settings -> Move the button) ----------
+function layout(l) {
+  root.classList.toggle('fx', !!l.flipX);
+  root.classList.toggle('fy', !!l.flipY);
+  repaint();
+}
+listen('corner_layout', ({ payload }) => layout(payload));
+listen('corner_moving', ({ payload }) => { moving = !!payload; render(); });
+// Mouse drag (a finger is handled in Rust: WebKitGTK gives the page no pointer events for touch).
+let drag = null, target = null, raf = 0;
+// On Linux Rust follows the pointer itself (WebKitGTK stops sending moves once the pointer leaves
+// this small window, so a quick drag lost the button); elsewhere the page does it.
+const RUST_DRAG = /Linux/.test(navigator.userAgent);
+$('bike').addEventListener('pointerdown', async (e) => {
+  if (!moving || e.button !== 0) return;
+  if (RUST_DRAG) { invoke('corner_drag_start'); return; }
+  const st = await invoke('corner_state');
+  drag = { x: st.x, y: st.y, sx: e.screenX, sy: e.screenY };
+  $('bike').setPointerCapture(e.pointerId);
+});
+$('bike').addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const r = window.devicePixelRatio || 1;
+  target = { x: Math.round(drag.x + (e.screenX - drag.sx) * r), y: Math.round(drag.y + (e.screenY - drag.sy) * r) };
+  if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (target) { invoke('corner_drag', target); target = null; } });
+});
+const endDrag = (e) => { if (drag) { drag = null; $('bike').releasePointerCapture(e.pointerId); } };
+$('bike').addEventListener('pointerup', endDrag);
+$('bike').addEventListener('pointercancel', endDrag);
 $('mini').onclick = () => invoke('bike');
 $('menu').onclick = () => invoke('panel', { view: 'ride' });
 $('alertb').onclick = () => invoke('panel', { view: 'gear' });
@@ -21,6 +53,14 @@ function linkOf(slot) { return slot && slot.chosen ? slot.link : null; }
 
 function render() {
   const riding = view.riding;
+  root.classList.toggle('moving', moving);
+  $('hint').hidden = $('done').hidden = !moving;
+  if (moving) { // show what goes beside the button, so the flip can be seen
+    $('menu').hidden = false; $('mini').hidden = true; $('alert').hidden = true; $('pip').hidden = true;
+    $('bike').classList.remove('on'); $('menu').classList.remove('on');
+    repaint();
+    return;
+  }
   $('menu').hidden = !riding;
   $('menu').classList.toggle('on', view.panel === 'ride');
   $('bike').classList.toggle('on', riding ? view.out : ['start', 'setup', 'workouts', 'settings', 'rides', 'summary'].includes(view.panel));
@@ -78,4 +118,8 @@ listen('ride', ({ payload }) => {
   renderMini(payload);
   if (DIRTY) repaint();
 });
-ready().then(async () => { gear = await invoke('gear'); render(); invoke('view'); });
+ready().then(async () => {
+  const st = await invoke('corner_state');
+  moving = st.moving; layout(st);
+  gear = await invoke('gear'); render(); invoke('view');
+});

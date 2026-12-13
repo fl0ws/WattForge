@@ -198,6 +198,7 @@ fn panel_data(st: State<AppState>) -> Value {
         "peek": c.peek,
         "strongShadow": c.strong_shadow,
         "theme": c.theme,
+        "cornerMoved": c.corner.is_some(),
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
         "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
@@ -892,9 +893,14 @@ fn touch_drag(app: &AppHandle, win: &WebviewWindow) {
     let start: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
     let moving = Rc::new(Cell::new(false));
     {
-        let (start, moving, w) = (start.clone(), moving.clone(), win.clone());
+        let (start, moving, w, app) = (start.clone(), moving.clone(), win.clone(), app.clone());
         gesture.connect_drag_begin(move |_, _, _| {
-            start.set(w.outer_position().map(|p| (p.x, p.y)).ok());
+            // The corner moves by its bike button (only in "Move the button" mode).
+            start.set(if w.label() == overlay::CORNER {
+                MOVING_CORNER.load(Ordering::SeqCst).then(|| overlay::bike_center(&app))
+            } else {
+                w.outer_position().map(|p| (p.x, p.y)).ok()
+            });
             moving.set(false);
         });
     }
@@ -919,6 +925,11 @@ fn touch_drag(app: &AppHandle, win: &WebviewWindow) {
                 g.set_state(gtk::EventSequenceState::Claimed);
             }
             let scale = g.widget().map_or(1, |w| w.scale_factor()) as f64;
+            if w.label() == overlay::CORNER {
+                overlay::move_bike(&app, wx + (ox * scale).round() as i32, wy + (oy * scale).round() as i32);
+                overlay::redraw_all(&app);
+                return;
+            }
             let size = w.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((0, 0));
             let (nx, ny) = overlay::clamp_on_screen(&app, wx + (ox * scale).round() as i32, wy + (oy * scale).round() as i32, size.0, size.1);
             overlay::move_to(&w, nx, ny);
@@ -932,13 +943,106 @@ fn touch_drag(app: &AppHandle, win: &WebviewWindow) {
         gesture.connect_drag_end(move |_, _, _| {
             if moving.replace(false) {
                 let st = app.state::<AppState>();
-                let c = st.config.lock().unwrap();
+                let mut c = st.config.lock().unwrap();
+                if MOVING_CORNER.load(Ordering::SeqCst) {
+                    c.corner = overlay::anchor();
+                }
                 save_config(&st, &c);
             }
         });
     }
     // GTK3 widgets don't own their gestures: keep it alive for the window's lifetime (= the app's).
     std::mem::forget(gesture);
+}
+
+// ---------- moving the bike button (Settings -> Move the button) ----------
+
+/// While on, the bike button can be dragged (mouse in corner.js, touch in `touch_drag`) and taps
+/// don't open anything; Done (or Settings again) turns it off and saves the spot.
+static MOVING_CORNER: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn corner_move(app: AppHandle, st: State<AppState>, on: bool) {
+    MOVING_CORNER.store(on, Ordering::SeqCst);
+    if on {
+        open_panel(&app, None);
+    } else {
+        let mut c = st.config.lock().unwrap();
+        c.corner = overlay::anchor();
+        save_config(&st, &c);
+    }
+    let _ = app.emit("corner_moving", on);
+}
+
+/// Back to the bottom-right corner.
+#[tauri::command]
+fn corner_reset(app: AppHandle, st: State<AppState>) {
+    overlay::set_anchor(None);
+    overlay::place_fixed(&app);
+    let mut c = st.config.lock().unwrap();
+    c.corner = None;
+    save_config(&st, &c);
+}
+
+/// The corner page: its layout, whether it's being moved, and where the bike button is (physical px).
+#[tauri::command]
+fn corner_state(app: AppHandle) -> Value {
+    let (fx, fy) = overlay::layout();
+    let (x, y) = overlay::bike_center(&app);
+    json!({ "flipX": fx, "flipY": fy, "moving": MOVING_CORNER.load(Ordering::SeqCst), "x": x, "y": y })
+}
+
+/// Mouse drag of the bike button (corner.js): its new centre (physical px).
+#[tauri::command]
+fn corner_drag(app: AppHandle, x: i32, y: i32) {
+    if MOVING_CORNER.load(Ordering::SeqCst) {
+        overlay::move_bike(&app, x, y);
+    }
+}
+
+/// Mouse drag of the bike button on Linux: WebKitGTK stops sending the page pointer moves once the
+/// pointer leaves the (small) window, so a quick flick lost the button. Instead Rust follows the
+/// pointer on the screen (X11, works during the button-held grab) until the button is released.
+#[tauri::command]
+fn corner_drag_start(app: AppHandle) {
+    if !MOVING_CORNER.load(Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::gdk;
+            use gtk::gdk::prelude::*;
+            use gtk::glib;
+            let Some(display) = gdk::Display::default() else { return };
+            let Some(pointer) = display.default_seat().and_then(|s| s.pointer()) else { return };
+            let Some(root) = display.default_screen().root_window() else { return };
+            let scale = root.scale_factor().max(1);
+            let at = move || {
+                let (_, x, y, mask) = root.device_position(&pointer);
+                (x * scale, y * scale, mask.contains(gdk::ModifierType::BUTTON1_MASK))
+            };
+            let (px, py, _) = at();
+            let (bx, by) = overlay::bike_center(&h);
+            let (dx, dy) = (bx - px, by - py);
+            glib::timeout_add_local(Duration::from_millis(16), move || {
+                let (x, y, down) = at();
+                if !down || !MOVING_CORNER.load(Ordering::SeqCst) {
+                    let st = h.state::<AppState>();
+                    let mut c = st.config.lock().unwrap();
+                    c.corner = overlay::anchor();
+                    save_config(&st, &c);
+                    return glib::ControlFlow::Break;
+                }
+                overlay::move_bike(&h, x + dx, y + dy);
+                overlay::redraw_all(&h);
+                glib::ControlFlow::Continue
+            });
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -1162,7 +1266,8 @@ fn main() {
             gear, gear_choose, gear_retry, gear_cadence, gear_forget, skip_block, extend_block, use_ftp, calibrate, calibration, sim_drop,
             ride, strava_upload, server_upload, ride_discard,
             ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
-            log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout
+            log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout,
+            corner_move, corner_reset, corner_state, corner_drag, corner_drag_start
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
@@ -1186,6 +1291,7 @@ fn main() {
             let handle = app.handle().clone();
             register_hotkeys(&handle);
 
+            overlay::set_anchor(app.state::<AppState>().config.lock().unwrap().corner);
             for label in overlay::ALL {
                 let pos = {
                     let c = app.state::<AppState>().config.lock().unwrap().layout.get(label).copied();
@@ -1193,7 +1299,7 @@ fn main() {
                 };
                 let win = overlay::create(&handle, label, pos)?;
                 #[cfg(target_os = "linux")]
-                if overlay::WIDGETS.contains(&label) {
+                if overlay::WIDGETS.contains(&label) || label == overlay::CORNER {
                     touch_drag(&handle, &win);
                 }
             }

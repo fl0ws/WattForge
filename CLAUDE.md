@@ -82,7 +82,10 @@ WF_UI_HZ=4 cargo run                        # dev: screen updates per second (de
 ```
 Windows (all override-redirect on Linux, `WF_MANAGED=1` = normal windows for debugging; each page
 resizes its window to its content via `fit`):
-- **corner** (`ui/corner.*`, fixed bottom-right): bike button (not riding: start panel; riding: full
+- **corner** (`ui/corner.*`, bottom-right unless moved: Settings -> Button position -> Move = drag the bike button
+  (mouse in corner.js, touch in `touch_drag`), Done saves config `corner` = its centre as a fraction of the screen;
+  near the left edge the menu button + small widget flip to its right, near the top the warning goes below, the
+  panel opens below when there's no room above; `overlay::bike_center`/`place_fixed`): bike button (not riding: start panel; riding: full
   <-> small widgets), ride menu button, the small widget, and a red warning when gear drops out.
 - **Connection screen first (2026-12-09)**: every start (after the first-start setup) opens the panel on
   `connect`: one tile per device kind (trainer / heart rate / cadence / power meter; green = connected, amber =
@@ -97,7 +100,9 @@ resizes its window to its content via `fit`):
   (`workout` view, wide panel 760 px): profile at your watts, length/average/hardest/kJ, time per
   effort colour, the author's notes, difficulty +/- (`set_difficulty`, remembered), Start.
 - **power / step / workout** (`ui/overlay.*`): the full widgets; draggable, positions saved. They fly
-  out of / back into the corner (Rust moves the windows + GTK opacity, `overlay::set_widgets`).
+  out of / back into the corner (Rust moves the windows + GTK opacity, `overlay::set_widgets`); on KDE they
+  fade in/out in place instead (moving windows left flickering trails under KWin; owner prefers the fade;
+  `WF_FLY=1/0` forces either).
 - `ui/common.js` shared helpers (fit, repaint nudge, zone colours).
 
 Rust (`src/`):

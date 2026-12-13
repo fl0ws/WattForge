@@ -128,26 +128,97 @@ pub fn show(app: &AppHandle, label: &str, visible: bool) {
     }
 }
 
-/// The corner sits in the bottom-right corner; the panel right above it, right-aligned.
-fn corner_rect(app: &AppHandle) -> (i32, i32, i32, i32) {
+// ---------- the corner: where the bike button is ----------
+// The rider can move the bike button (Settings -> Move the button): its centre is kept as a
+// fraction of the screen. The corner window is laid out around it: the menu button and the small
+// widget on its left, or on its right when it's close to the left edge (`flip_x`); the gear warning
+// above it, or below when it's close to the top (`flip_y`). The panel opens above the corner, or
+// below when there's no room.
+
+/// From the corner window's edge to the bike button's centre (row padding 8 + half the 64 px button).
+const BTN_C: f64 = 40.0;
+/// Room the menu button + small widget need beside the bike button (logical px).
+const ROW_ROOM: f64 = 640.0;
+/// Room the gear warning needs above the bike button.
+const ALERT_ROOM: f64 = 200.0;
+
+static ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+static LAYOUT: Mutex<(bool, bool)> = Mutex::new((false, false));
+
+/// The saved bike button spot (fractions of the screen; None = bottom right).
+pub fn set_anchor(a: Option<(f64, f64)>) {
+    *ANCHOR.lock().unwrap() = a.map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+}
+
+pub fn anchor() -> Option<(f64, f64)> {
+    *ANCHOR.lock().unwrap()
+}
+
+/// The bike button's centre (physical px).
+pub fn bike_center(app: &AppHandle) -> (i32, i32) {
     let (mx, my, mw, mh, s) = monitor(app);
+    let half = ((BTN_C - 8.0) * s).round() as i32;
+    let edge = ((MARGIN + BTN_C) * s).round() as i32;
+    let (x, y) = match anchor() {
+        Some((fx, fy)) => (mx + (fx * mw as f64).round() as i32, my + (fy * mh as f64).round() as i32),
+        None => (mx + mw - edge, my + mh - edge),
+    };
+    // keep the whole button on the screen
+    (x.clamp(mx + half, mx + mw - half), y.clamp(my + half, my + mh - half))
+}
+
+/// Move the bike button so its centre is at (x, y) (physical px; while dragging).
+pub fn move_bike(app: &AppHandle, x: i32, y: i32) {
+    let (mx, my, mw, mh, _) = monitor(app);
+    set_anchor(Some(((x - mx) as f64 / mw as f64, (y - my) as f64 / mh as f64)));
+    place_fixed(app);
+}
+
+/// (flip_x, flip_y) for the current spot.
+fn flips(app: &AppHandle) -> (bool, bool) {
+    let (mx, my, _, _, s) = monitor(app);
+    let (cx, cy) = bike_center(app);
+    (((cx - mx) as f64) < ROW_ROOM * s, ((cy - my) as f64) < ALERT_ROOM * s)
+}
+
+fn corner_rect(app: &AppHandle) -> (i32, i32, i32, i32) {
+    let s = monitor(app).4;
     let (w, h) = size_of(CORNER);
     let (w, h) = ((w * s).round() as i32, (h * s).round() as i32);
-    let m = (MARGIN * s).round() as i32;
-    (mx + mw - m - w, my + mh - m - h, w, h)
+    let (cx, cy) = bike_center(app);
+    let (fx, fy) = flips(app);
+    let c = (BTN_C * s).round() as i32;
+    let x = if fx { cx - c } else { cx + c - w };
+    let y = if fy { cy - c } else { cy + c - h };
+    (x, y, w, h)
 }
 
 pub fn place_fixed(app: &AppHandle) {
     let s = monitor(app).4;
-    let (cx, cy, cw, _) = corner_rect(app);
+    let (cx, cy, cw, ch) = corner_rect(app);
     if let Some(w) = app.get_webview_window(CORNER) {
         let _ = w.set_position(PhysicalPosition::new(cx, cy));
     }
+    let (fx, fy) = flips(app);
+    if std::mem::replace(&mut *LAYOUT.lock().unwrap(), (fx, fy)) != (fx, fy) {
+        use tauri::Emitter;
+        let _ = app.emit("corner_layout", serde_json::json!({ "flipX": fx, "flipY": fy }));
+    }
     let (pw, ph) = size_of(PANEL);
     let (pw, ph) = ((pw * s).round() as i32, (ph * s).round() as i32);
+    let gap = (GAP * s).round() as i32;
     if let Some(w) = app.get_webview_window(PANEL) {
-        let _ = w.set_position(PhysicalPosition::new(cx + cw - pw, cy - (GAP * s).round() as i32 - ph));
+        let (_, my, _, _, _) = monitor(app);
+        let x = if fx { cx } else { cx + cw - pw };
+        let y = if cy - gap - ph >= my { cy - gap - ph } else { cy + ch + gap };
+        let (x, y) = clamp_on_screen(app, x, y, pw, ph);
+        let _ = w.set_position(PhysicalPosition::new(x, y));
     }
+}
+
+/// The corner page asks how to lay itself out (then gets `corner_layout` on changes).
+pub fn layout() -> (bool, bool) {
+    *LAYOUT.lock().unwrap()
 }
 
 /// A page reports its content size (logical px).
@@ -183,9 +254,23 @@ fn tick_redraw() -> bool {
             && match std::env::var("WF_TICK_REDRAW").as_deref() {
                 Ok("1") => true,
                 Ok("0") => false,
-                _ => std::env::var("XDG_CURRENT_DESKTOP").map_or(false, |d| d.to_uppercase().contains("KDE")),
+                _ => is_kde(),
             }
     })
+}
+
+fn is_kde() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").map_or(false, |d| d.to_uppercase().contains("KDE"))
+}
+
+/// The widgets fly out of the corner, or (KDE, `WF_FLY=0`) just fade in place: KWin left
+/// flickering trails on the screen where the moving windows had been (2026-12-13).
+fn fly() -> bool {
+    match std::env::var("WF_FLY").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => !is_kde(),
+    }
 }
 
 pub fn redraw_all(app: &AppHandle) {
@@ -249,8 +334,9 @@ pub fn set_widgets(app: &AppHandle, show: bool, animate: bool, places: HashMap<S
             .filter_map(|&l| {
                 let w = app.get_webview_window(l)?;
                 let (sw, sh) = size_of(l);
-                let start = (ox - (sw * s / 2.0) as i32, oy - (sh * s / 2.0) as i32);
-                Some((l, w, places.get(l).copied().unwrap_or_else(|| default_position(&app, l)), start))
+                let place = places.get(l).copied().unwrap_or_else(|| default_position(&app, l));
+                let start = if fly() { (ox - (sw * s / 2.0) as i32, oy - (sh * s / 2.0) as i32) } else { place };
+                Some((l, w, place, start))
             })
             .collect();
         if !animate {

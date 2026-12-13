@@ -352,6 +352,8 @@ const VIEWS = {
     return `${header('Settings', view.riding ? 'ride' : 'start')}<div class="scroll">
       <div class="row"><div class="tx">Look<small>This panel's colours. The widgets over the film stay white.</small></div>
         <div class="seg">${btn('theme', 'Light', d.theme !== 'dark' ? 'on' : '', 'data-arg="light"')}${btn('theme', 'Dark', d.theme === 'dark' ? 'on' : '', 'data-arg="dark"')}</div></div>
+      <div class="row"><div class="tx">Button position<small>Move WattForge's button (and the small widget) away from your player's own buttons, e.g. its fullscreen button.</small></div>
+        ${btn('corner-move', 'Move', 'small-btn')}${data.cornerMoved ? btn('corner-reset', 'Reset', 'small-btn') : ''}</div>
       <div class="row"><div class="tx">Pop up at step changes<small>With the small widget showing, the full widgets come out for the last 5 s of a step and the first 10 s of the next.</small></div>
         ${btn('peek', '', 'toggle' + (d.peek ? ' on' : ''))}</div>
       <div class="row"><div class="tx">Stronger shadow<small>For bright films: darker shadow and a soft dark patch behind the widgets' numbers.</small></div>
@@ -538,6 +540,8 @@ const ACT = {
   },
   pedal: () => invoke('sim_pedal', { on: !(ride && ride.pedaling) }),
   drop: (a, kind) => invoke('sim_drop', { kind }),
+  'corner-move': () => invoke('corner_move', { on: true }),
+  'corner-reset': async () => { await invoke('corner_reset'); render(true); },
   theme: async (a) => { await invoke('set_settings', { theme: a }); render(true); },
   shadow: async () => { await invoke('set_settings', { strongShadow: !data.strongShadow }); render(true); },
   guard: async () => { await invoke('set_settings', { cadenceGuard: !data.cadenceGuard }); render(true); },

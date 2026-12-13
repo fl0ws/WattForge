@@ -20,6 +20,8 @@ pub struct Config {
     pub difficulty: HashMap<String, f64>,
     /// Widget positions in physical pixels, by window label.
     pub layout: HashMap<String, (i32, i32)>,
+    /// Where the bike button sits: its centre as a fraction of the screen (x, y). None = bottom right.
+    pub corner: Option<(f64, f64)>,
     /// What was started last: "free", "workout:<id>" or "random:<minutes>".
     pub last: Option<String>,
     pub hotkeys: Hotkeys,
@@ -107,6 +109,7 @@ impl Default for Config {
             free_watts: None,
             difficulty: HashMap::new(),
             layout: HashMap::new(),
+            corner: None,
             last: None,
             hotkeys: Hotkeys::default(),
             setup_done: false,
