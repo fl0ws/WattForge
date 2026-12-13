@@ -10,6 +10,7 @@ mod overlay;
 mod recorder;
 mod strava;
 mod trainer;
+mod update;
 mod ble;
 mod workout;
 
@@ -212,6 +213,7 @@ fn panel_data(st: State<AppState>) -> Value {
         "strongShadow": c.strong_shadow,
         "theme": c.theme,
         "cornerMoved": c.corner.is_some(),
+        "update": update::status(),
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
         "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
@@ -1268,6 +1270,34 @@ fn startup_housekeeping(app: &AppHandle) {
     }
 }
 
+// ---------- updates (update.rs) ----------
+
+#[tauri::command]
+fn update_status() -> update::Status {
+    update::status()
+}
+
+#[tauri::command]
+fn update_check(app: AppHandle) {
+    std::thread::spawn(move || update::check(&app));
+}
+
+/// Never during a ride: the Windows installer closes the app, the Pi restarts its session.
+#[tauri::command]
+fn update_install(app: AppHandle, st: State<AppState>) -> Result<(), String> {
+    if st.engine.lock().unwrap().mode() != Mode::Idle {
+        return Err("Finish the ride first".into());
+    }
+    let dir = st.data_dir.clone();
+    std::thread::spawn(move || update::install(&app, &dir));
+    Ok(())
+}
+
+#[tauri::command]
+fn update_later(app: AppHandle) {
+    update::later(&app);
+}
+
 // ---------- main ----------
 
 fn main() {
@@ -1281,7 +1311,10 @@ fn main() {
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -1297,7 +1330,8 @@ fn main() {
             ride, strava_upload, server_upload, ride_discard,
             ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout,
-            corner_move, corner_reset, corner_state, corner_drag, corner_drag_start, panel_ready, toggle_widgets
+            corner_move, corner_reset, corner_state, corner_drag, corner_drag_start, panel_ready, toggle_widgets,
+            update_status, update_check, update_install, update_later
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
@@ -1342,6 +1376,7 @@ fn main() {
                 let h = handle.clone();
                 std::thread::spawn(move || startup_housekeeping(&h));
             }
+            update::background(handle.clone());
 
             // Dev/test: `--start free | workout:<id> | random:<minutes>` starts a ride right away
             // (with the simulated gear connected).

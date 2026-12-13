@@ -3,14 +3,19 @@
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
 mkdir -p ~/kiosk
-cp "$HERE/sway.conf" "$HERE/session.sh" "$HERE/start.sh" ~/kiosk/
+# Copy, then rename: start.sh is running (a shell reads its script as it goes, and an update runs this).
+for f in sway.conf session.sh start.sh; do
+  cp "$HERE/$f" ~/kiosk/.$f.new && mv ~/kiosk/.$f.new ~/kiosk/$f
+done
 chmod +x ~/kiosk/session.sh ~/kiosk/start.sh
 rm -f ~/kiosk/power.py
 # WattForge OS (../os): service + home screen + corner.
 mkdir -p ~/wfos
-cp "$HERE/../os/"*.py "$HERE/../os/"*.html "$HERE/../os/"*.css "$HERE/../os/"*.js ~/wfos/
+for f in "$HERE/../os/"*.py "$HERE/../os/"*.html "$HERE/../os/"*.css "$HERE/../os/"*.js; do
+  cp "$f" ~/wfos/.new && mv ~/wfos/.new ~/wfos/"$(basename "$f")"
+done
 # On-screen keyboard above fullscreen Chromium (see osk-overlay.c; start.sh preloads it).
-gcc -O2 -Wall -shared -fPIC -o ~/wfos/osk-overlay.so "$HERE/osk-overlay.c"
+gcc -O2 -Wall -shared -fPIC -o ~/wfos/.osk-overlay.so "$HERE/osk-overlay.c" && mv ~/wfos/.osk-overlay.so ~/wfos/osk-overlay.so
 # Corner: GTK + layer-shell from Python. Service: CDP websocket, PipeWire (sound, headsets),
 # ddcutil (brightness over HDMI DDC/CI; needs i2c-dev and the i2c group), the Plex font.
 PKGS="python3-gi python3-gi-cairo gir1.2-gtklayershell-0.1 python3-websocket pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth ddcutil fonts-ibm-plex curl xdotool x11-xkb-utils"

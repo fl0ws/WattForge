@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WattForge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "net.wattforge.app",
   "build": {
     "frontendDist": "ui"
@@ -27,6 +27,18 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZCNzdDMjA2Njc3NDNGQzYKUldUR1AzUm5Cc0ozKzVudXU1Y0h0MWRZTGRDZXFNa3JjZ2liUnI2MnVkNitlZStTWlg1YjBJSWQK",
+      "endpoints": [
+        "https://github.com/fl0ws/WattForge/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

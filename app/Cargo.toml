@@ -1,6 +1,6 @@
 [package]
 name = "wattforge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "ERG workouts whose panels float on top of whatever you're watching"
 publish = false
@@ -21,6 +21,12 @@ uuid = "1.29.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+# Pi updates: the release package is checked against the same key as Tauri's updater.
+minisign-verify = "0.3"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = "2"
 
 [dev-dependencies]
 fitparser = "0.10"

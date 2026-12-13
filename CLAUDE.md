@@ -105,6 +105,17 @@ resizes its window to its content via `fit`):
   out of / back into the corner (Rust moves the windows + GTK opacity, `overlay::set_widgets`); on KDE they
   fade in/out in place instead (moving windows left flickering trails under KWin; owner prefers the fade;
   `WF_FLY=1/0` forces either).
+- **Updates + releases (2026-12-13)** (`update.rs`): the repo is public; a release = bump the version in
+  `app/Cargo.toml` + `app/tauri.conf.json`, commit, `git tag -a vX.Y.Z -m "what's new"` + push the tag.
+  `.github/workflows/release.yml` builds the Windows installer (NSIS, per-user) and the Pi package (arm64 runner:
+  binary + `kiosk/` + VERSION), signs both with the minisign key `~/.tauri/wattforge.key` (password next to it;
+  GitHub secrets TAURI_SIGNING_PRIVATE_KEY(_PASSWORD); lose it = installed apps can't update any more) and
+  publishes a release with `latest.json`. The app checks it 8 s after start, then every 6 h (5 min after a
+  failure); "WattForge X is out: Later / Update" on the connect + start views, Settings -> Updates (version, Look now).
+  Never during a ride. Windows: Tauri's updater plugin (passive installer, restarts the app). Pi kiosk (aarch64,
+  binary = `~/WattForge/app/target/release/wattforge`): download, minisign check, unpack, then the package's own
+  `kiosk/pi/apply-update.sh` swaps kiosk files + binary, runs install.sh, restarts greetd (log `/tmp/wf-update.log`).
+  Other installs (Linux desktop, dev) don't update. `WF_UPDATE=0` off, `WF_UPDATE_URL=<latest.json>` for a test.
 - `ui/common.js` shared helpers (fit, repaint nudge, zone colours).
 
 Rust (`src/`):
@@ -214,14 +225,9 @@ Rust (`src/`):
   /app/server/wfserver.py invite` (port 8080; build context is the repo root; `WF_URL` = the public
   address for invite links), reverse proxy with HTTPS in front passing X-Forwarded-For/-Proto
   Local test: `WF_PORT=8781 WF_DATA=/tmp/wf python3 server/wfserver.py` (+ the same with `invite`).
-- **Live since 2026-12-07: https://wattforge.bricksandbytes.dk** on the home Docker host (ssh alias
-  `dockerhost`, 10.0.1.6): `~/docker/wattforge/` (own docker-compose.yml, source copied to `src/`,
-  data in `data/`), container `wattforge`, host port 8099. Cloudflare tunnel route in
-  `~/docker/cloudflare/config/.cloudflared/config.yml` (locally managed; dashboard hostnames are
-  ignored; applying a change = `docker restart cloudflare`, which drops every *.bricksandbytes.dk
-  site for ~10 s: ask the owner first). Deploy an update: `server/deploy.sh` (runs the server tests,
-  copies, rebuilds; data untouched). New invite: `ssh dockerhost 'cd ~/docker/wattforge && docker
-  compose exec -T wattforge python3 /app/server/wfserver.py invite'`. Behind Cloudflare the client
+- **Live since 2026-12-07: https://wattforge.bricksandbytes.dk** on the owner's home Docker host. Deploy an
+  update: `server/deploy.sh` (runs the server tests, copies, rebuilds; data untouched). Host details (paths,
+  tunnel, invites) are in `CLAUDE.local.md` (git-ignored, the repo is public). Behind Cloudflare the client
   address is `CF-Connecting-IP` and HTTPS is read from `CF-Visitor` (Secure cookies).
 
 ## WattForge OS (`kiosk/os/`, runs on the Pi)
@@ -364,7 +370,7 @@ IsViewable; `strace -f -tt` finds such waits (a 25 s gap = D-Bus timeout). The o
   not yet tried with real devices (the PC has no Bluetooth; test on the Pi).
 - [x] 2026-11-26 overlay design approved (`design/overlay.html`).
 - [x] Workout engine + widgets + start screen (free ride, random, built-ins, "again") on a simulated
-  trainer; widgets verified over fullscreen mpv on KDE. Not yet: favourites, Windows build.
+  trainer; widgets verified over fullscreen mpv on KDE. Not yet: favourites. Windows: installer built by the release workflow, not tried on a real PC yet.
 - [x] 2026-12-06 corner + panel replace the start window; small widget + step-change pop-up (fly
   animation); first-start setup, gear panel and lost-device handling on simulated gear; 3 s power.
   Corner pop-up verified on KDE; panel views checked in the harness only (not clicked in the app).

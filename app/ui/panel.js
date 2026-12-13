@@ -214,10 +214,40 @@ function ftpPicker(value) {
     <div class="presets">${presets.map(([w, l]) => btn('ftpset', `${l}<small>${w} W</small>`, value === w ? 'on' : '', `data-arg="${w}"`)).join('')}</div>`;
 }
 
+// ---------- updates (update.rs): asked on the start screens, also in Settings ----------
+
+function updateBanner() {
+  const u = data && data.update;
+  if (!u || view.riding) return '';
+  if (u.state === 'installing') {
+    const pct = u.progress > 0 && u.progress < 1 ? ` ${Math.round(u.progress * 100)} %` : '';
+    return `<div class="upd"><div class="tx"><span class="spin"></span>Updating to ${esc(u.latest)}…${pct}<small>WattForge restarts by itself when it's done.</small></div></div>`;
+  }
+  if (u.state !== 'available' || u.later) return '';
+  return `<div class="upd"><div class="tx">WattForge ${esc(u.latest)} is out<small>You have ${esc(u.current)}. Takes about a minute; WattForge restarts by itself.</small></div>
+    ${btn('update-later', 'Later', 'small-btn')}${btn('update-now', 'Update', 'small-btn primary')}</div>`;
+}
+
+function updateRow() {
+  const u = data.update;
+  if (!u.supported) return `<div class="row"><div class="tx">Updates<small>Version ${esc(u.current)}. This copy doesn't update itself (only the Windows app and the WattForge kiosk do).</small></div></div>`;
+  const say = {
+    '': 'Not looked yet',
+    checking: '<span class="spin"></span>Looking…',
+    none: 'Up to date',
+    available: `<b>${esc(u.latest)} is out</b>`,
+    installing: `<span class="spin"></span>Updating to ${esc(u.latest)}…`,
+    error: `Couldn't update: ${esc(u.error)}`,
+  }[u.state] || '';
+  const act = u.state === 'available' ? btn('update-now', 'Update', 'small-btn primary')
+    : ['checking', 'installing'].includes(u.state) ? '' : btn('update-check', 'Look now', 'small-btn');
+  return `<div class="row"><div class="tx">Updates<small class="updsay">Version ${esc(u.current)} · ${say}</small></div>${act}</div>`;
+}
+
 const VIEWS = {
   connect() {
     const ok = gear && gearState('trainer') === 'ok';
-    return `${header(LOGO)}<h3>Your gear</h3>
+    return `${header(LOGO)}${updateBanner()}<h3>Your gear</h3>
       ${gearTiles()}
       <div class="ready ${ok ? 'ok' : ''}"><span>${ok ? 'You’re ready to ride!' : gear && gear.trainer.chosen ? '<span class="spin"></span>Waiting for the trainer…' : 'Connect your trainer to ride'}</span>
       ${btn('go', 'Ride →', 'opt primary go', `data-arg="start"${ok ? '' : ' disabled'}`)}</div>
@@ -262,7 +292,7 @@ const VIEWS = {
     const localDay = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const planned = (d.plan || []).filter((p) => p.day === localDay).map((p) => d.workouts.find((w) => w.id === p.workout)).filter(Boolean);
     const plan = planned.map((w) => btn('start', `<span>Today's plan: ${esc(w.name)}<small>${Math.round(w.total / 60)} min · at ${Math.round(w.difficulty * 100)} %</small></span><span class="arrow">→</span>`, 'opt primary', `data-kind="workout" data-arg="${w.id}"`)).join('');
-    return `${header(LOGO)}${week}${plan ? `<div style="margin-bottom:8px">${plan}</div>` : ''}
+    return `${header(LOGO)}${updateBanner()}${week}${plan ? `<div style="margin-bottom:8px">${plan}</div>` : ''}
       ${btn('start', `<span>Free ride<small>Starts at ${Math.round(d.freeWatts)} W · + / − as you go</small></span><span class="arrow">→</span>`, 'opt primary', 'data-kind="free"')}
       ${again ? `<div style="margin-top:8px">${again}</div>` : ''}
       <div class="label">Random workout</div>
@@ -353,6 +383,7 @@ const VIEWS = {
         <div class="seg">${btn('theme', 'Light', d.theme !== 'dark' ? 'on' : '', 'data-arg="light"')}${btn('theme', 'Dark', d.theme === 'dark' ? 'on' : '', 'data-arg="dark"')}</div></div>
       <div class="row"><div class="tx">Button position<small>Move WattForge's button (and the small widget) away from your player's own buttons, e.g. its fullscreen button.</small></div>
         ${btn('corner-move', 'Move', 'small-btn')}${data.cornerMoved ? btn('corner-reset', 'Reset', 'small-btn') : ''}</div>
+      ${updateRow()}
       <div class="row"><div class="tx">Pop up at step changes<small>With the small widget showing, the full widgets come out for the last 5 s of a step and the first 10 s of the next.</small></div>
         ${btn('peek', '', 'toggle' + (d.peek ? ' on' : ''))}</div>
       <div class="row"><div class="tx">Stronger shadow<small>For bright films: darker shadow and a soft dark patch behind the widgets' numbers.</small></div>
@@ -546,6 +577,9 @@ const ACT = {
   pedal: () => invoke('sim_pedal', { on: !(ride && ride.pedaling) }),
   drop: (a, kind) => invoke('sim_drop', { kind }),
   'corner-move': () => invoke('corner_move', { on: true }),
+  'update-now': () => invoke('update_install').catch((e) => { note = String(e); render(); }),
+  'update-later': () => invoke('update_later'),
+  'update-check': () => invoke('update_check'),
   'corner-reset': async () => { await invoke('corner_reset'); render(true); },
   theme: async (a) => { await invoke('set_settings', { theme: a }); render(true); },
   shadow: async () => { await invoke('set_settings', { strongShadow: !data.strongShadow }); render(true); },
@@ -635,6 +669,11 @@ listen('rides', async () => {
   // Save tapped on the summary: close it once the ride is in the account (an error stays shown)
   const r = closeWhenSaved && data.rides.find((x) => x.id === closeWhenSaved);
   if (view.panel === 'summary' && r && r.server.status === 'done') setTimeout(() => { if (closeWhenSaved === r.id) leaveSummary(); }, 900);
+});
+listen('update', ({ payload }) => {
+  if (!data) return;
+  data.update = payload;
+  if (['connect', 'start', 'settings'].includes(view.panel)) render();
 });
 listen('workouts', () => { if (['start', 'workouts', 'settings'].includes(view.panel)) render(true); });
 listen('server', ({ payload }) => {

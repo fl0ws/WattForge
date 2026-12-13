@@ -26,3 +26,6 @@ design/hud-check.html
 # Python
 __pycache__/
 *.pyc
+
+# Private notes (home network etc.)
+CLAUDE.local.md
