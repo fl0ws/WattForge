@@ -138,7 +138,8 @@ Rust (`src/`):
   is always https://wattforge.bricksandbytes.dk, `WF_SERVER=<url>` overrides it for self-hosting or a
   local test server; the server trades the code for a device key, no password on the Pi). Workouts = favourites (★) then the
   rider's own, fetched into `<data dir>/server-workouts.json` (+ `server-favs.json`) at startup and
-  when the start/workouts view opens (at most once a minute), cleaned up (levels 0-3, no empty
+  when the connect/start/workouts view opens (at most once a minute); a failed fetch (e.g. at boot before the
+  Wi-Fi is up) is retried every 30 s until it works (`startup_housekeeping`), cleaned up (levels 0-3, no empty
   repeats), listed before the built-ins. `upload_ride` sends the ride (summary + .fit, base64) on Save.
   Live test against a running server: `WF_TEST_URL=... WF_TEST_CODE=... cargo test live_server -- --ignored`.
 - `config.rs` JSON in the config dir (`~/.config/net.wattforge.app/config.json`, mode 0600): FTP,
@@ -294,6 +295,9 @@ Pi helpers in `~/wftest/`: `sudo -n python3 seq.py x,y,wait ...` (taps from one 
 needs sudo since the touch corrector's uinput rule went), `probe.sh` (do bike
 taps still toggle the panel?), `fresh.sh` (restart greetd, wait for the corner), `xiraw.py` (XI2 raw
 events), screenshots with `grim` (WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/1000).
+start.sh runs from `~/kiosk/start.sh` (installed copy). `wfloop.sh` survives a greetd restart (sway comes back
+before its `pgrep -x sway` check): stop test copies with `~/wftest/wfstop.sh`, then kill an orphaned one by its
+environment. `fwd.py` relays 127.0.0.1:8899 to the server (Cloudflare 403s Python's default user agent).
 More helpers: `wfrestart.sh [VAR=value ...]` (restart WattForge under `wfloop.sh`, a copy of
 start.sh's loop, e.g. `WF_SIM=1`), `panelshot.sh NAME X,Y` (open the panel, tap a start-view row,
 screenshot to /tmp/NAME.png), `unpair.py` (forget the server account; WattForge stopped). Never

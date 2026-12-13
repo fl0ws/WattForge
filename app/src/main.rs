@@ -15,7 +15,7 @@ mod workout;
 
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -144,7 +144,7 @@ fn open_panel(app: &AppHandle, view: Option<&str>) {
     overlay::show(app, overlay::PANEL, view.is_some());
     emit_view(app);
     emit_gear(app);
-    if matches!(view, Some("start" | "workouts")) {
+    if matches!(view, Some("start" | "workouts" | "connect")) {
         sync_workouts(app, true);
     }
 }
@@ -706,10 +706,15 @@ fn sync_workouts(app: &AppHandle, quiet: bool) {
     if server.url.is_empty() || (quiet && now_unix() - server.synced_at < 60) {
         return;
     }
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return; // one fetch at a time
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         let st = app.state::<AppState>();
         let result = library::sync(&st.data_dir, &server);
+        BUSY.store(false, Ordering::SeqCst);
         {
             let mut c = st.config.lock().unwrap();
             if c.workout_server.url != server.url {
@@ -1113,6 +1118,18 @@ fn startup_housekeeping(app: &AppHandle) {
         }
         if v {
             send_to_server(app, &r.id);
+        }
+    }
+    // A fetch that failed (e.g. at boot, before the Wi-Fi is up) is tried again every 30 s until it works,
+    // so new workouts from the website arrive without opening the menu.
+    loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let failed = {
+            let c = st.config.lock().unwrap();
+            !c.workout_server.key.is_empty() && !c.workout_server.error.is_empty()
+        };
+        if failed {
+            sync_workouts(app, false);
         }
     }
 }
