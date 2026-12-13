@@ -43,8 +43,10 @@ Riding together (buddies see each other's live effort; only buddies can invite y
   POST   /api/together/<id>/join {diff}   /decline  /leave  /go (host: don't wait for the rest)
   POST   /api/together/<id>/state {status, eff, ceff, zone, diff, dist, eased}   (~every 2 s while
          riding) -> the session: the shared clock {pos, running, count, held} + every rider's line
-  Sessions live in memory (a restart ends them; the apps ride on alone). The workout clock runs
-  only while every rider who started is pedalling; when they all are again: 3 s count, then on.
+  Sessions live in memory and are saved to the `live` table on every real change (live numbers at
+  most every 10 s), so a restart/deploy picks them up again; for 20 s after start everyone counts as
+  still pedalling (their apps couldn't post while it was down). The workout clock runs only while
+  every rider who started is pedalling; when they all are again: 3 s count, then on.
 
 Data: $WF_DATA (default ./data): wattforge.db + rides/<user id>/<ride id>.fit. Workouts from the
 first version (files in data/workouts/) go to the first account that joins.
@@ -148,6 +150,7 @@ CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, host INTEGER NOT NULL
   start INTEGER NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS event_riders (event_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
   PRIMARY KEY (event_id, user_id));
+CREATE TABLE IF NOT EXISTS live (id TEXT PRIMARY KEY, data TEXT NOT NULL, saved REAL NOT NULL);
 """
 
 _db_lock = threading.Lock()
@@ -415,8 +418,41 @@ INVITE_S = 600.0   # an invite nobody answered stops holding the start after thi
 LOBBY_S = 900      # events show (and can be joined) from 15 minutes before
 STATUSES = ("waiting", "riding", "paused", "lost")
 
+GRACE_S = 20.0     # after a (re)start every rider counts as pedalling this long
+SAVE_S = 10.0      # live numbers (effort, distance, last seen) are saved at most this often
+
 _sess = {}
 _sess_lock = threading.Lock()
+_saved = {}        # session id -> (what was saved, minus the live numbers; when)
+LIVE_KEYS = ("last", "eff", "ceff", "zone", "dist", "eased")
+
+
+def sess_save(s, t):
+    """Write the session to the database if it changed (call with _sess_lock held). The clock is
+    stored as pos at time `at`, so a running clock needs no saving while it runs."""
+    key = json.dumps({k: v for k, v in s.items() if k not in ("pos", "at", "members")}, sort_keys=True) + \
+        json.dumps({u: {k: v for k, v in m.items() if k not in LIVE_KEYS} for u, m in s["members"].items()}, sort_keys=True)
+    old = _saved.get(s["id"])
+    if old and old[0] == key and t - old[1] < SAVE_S:
+        return
+    data = dict(s, members=list(s["members"].values()))
+    q("INSERT OR REPLACE INTO live (id, data, saved) VALUES (?, ?, ?)", s["id"], json.dumps(data), t)
+    _saved[s["id"]] = (key, t)
+
+
+def sess_load(t):
+    """At startup: the rides together that were going on before the restart."""
+    with _sess_lock:
+        for r in q("SELECT data FROM live"):
+            s = json.loads(r["data"])
+            s["members"] = {m["id"]: m for m in s["members"]}
+            for m in s["members"].values():
+                # Seen shortly before the restart: give their app GRACE_S to post again.
+                if m["joined"] and not m["left"] and s["at"] - m["last"] < GONE_S:
+                    m["last"] = max(m["last"], t + GRACE_S - STALE_S)
+            _sess[s["id"]] = s
+            _saved[s["id"]] = ("", t)
+    return len(_sess)
 
 
 def _f(v, lo, hi, default=0.0):
@@ -490,6 +526,8 @@ def new_session(host, workout, t, event=None, not_before=0.0):
 def sess_cleanup(t):
     for sid in [k for k, s in _sess.items() if t - max([s["created"]] + [m["last"] for m in s["members"].values()]) > 3 * 3600]:
         del _sess[sid]
+        _saved.pop(sid, None)
+        q("DELETE FROM live WHERE id = ?", sid)
 
 
 def event_sessions(uid, t):
@@ -937,6 +975,10 @@ class Handler(SimpleHTTPRequestHandler):
                         current = s
                     elif not s["event"] and not m_["joined"] and not m_["declined"] and t - m_["invited"] < INVITE_S:
                         invites.append(s)
+                for s in events:
+                    sess_save(s, t)
+                if current:
+                    sess_save(current, t)
                 lite = lambda s: {"id": s["id"], "host": user_name(s["host"]), "name": s["workout"]["name"], "workoutId": s["workout"]["id"],
                                   "total": s["workout"]["total"], "startsAt": s["not_before"] or None,
                                   "riders": [m["name"] for m in s["members"].values() if m["joined"] and not m["left"] and m["id"] != uid]}
@@ -952,15 +994,17 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError("pick a riding buddy")
             t = time.time()
             with _sess_lock:
-                for s in _sess.values():  # one ride together at a time
-                    m_ = s["members"].get(uid)
-                    if m_ and m_["joined"]:
+                for o in _sess.values():  # one ride together at a time
+                    m_ = o["members"].get(uid)
+                    if m_ and m_["joined"] and not m_["left"]:
                         m_["left"] = True
+                        sess_save(o, t)
                 s = new_session(uid, w, t)
                 s["members"][uid] = dict(new_member(uid, t), joined=True, last=t)
                 for x in set(invite):
                     s["members"][x] = new_member(x, t)
                 sess_tick(s, t)
+                sess_save(s, t)
                 return self.reply(200, sess_view(s, uid, t))
         m = re.fullmatch(r"/api/together/([A-Za-z0-9_-]{6,20})/(join|decline|leave|go|state)", path)
         if m and method == "POST":
@@ -975,8 +1019,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if act == "join":
                     for o in _sess.values():
                         om = o["members"].get(uid)
-                        if o is not s and om and om["joined"]:
+                        if o is not s and om and om["joined"] and not om["left"]:
                             om["left"] = True
+                            sess_save(o, t)
                     m_.update(joined=True, left=False, declined=False, last=t, status="waiting",
                               diff=_f(b.get("diff"), 0.5, 1.5, 1.0))
                 elif act == "decline":
@@ -999,6 +1044,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if st == "riding":
                         m_["started"] = True
                 sess_tick(s, t)
+                sess_save(s, t)
                 return self.reply(200, sess_view(s, uid, t))
 
         # -- invites (admin)
@@ -1043,6 +1089,9 @@ def main():
     if not q1("SELECT 1 FROM users"):
         log("no accounts yet: run `python3 wfserver.py invite` (in Docker: docker compose exec wattforge "
             "python3 /app/server/wfserver.py invite) and open the link")
+    n = sess_load(time.time())
+    if n:
+        log(f"picked up {n} ride(s) together from before the restart")
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     log(f"serving the website from {os.path.abspath(EDITOR)} and data in {os.path.abspath(DATA)} on :{PORT}")
     srv.serve_forever()

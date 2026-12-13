@@ -190,6 +190,56 @@ class ServerTest(unittest.TestCase):
         finally:
             wfserver.time.time = real
 
+    def test_together_restart(self):  # a restart/deploy mid-ride: the ride goes on
+        a, _ = self.join("tr_a")
+        b, _ = self.join("tr_b")
+        idb = [r for r in a("GET", "/api/buddies")[1]["riders"] if r["name"] == "tr_b"][0]["id"]
+        ida = [r for r in b("GET", "/api/buddies")[1]["riders"] if r["name"] == "tr_a"][0]["id"]
+        a("POST", "/api/buddies", {"user": idb})
+        b("POST", f"/api/buddies/{ida}/accept")
+        T = [5000.0]
+        real = wfserver.time.time
+        wfserver.time.time = lambda: T[0]
+        try:
+            sid = a("POST", "/api/together", {"workout": {"id": "st", "name": "Steady", "blocks": STEADY}, "invite": [idb]})[1]["id"]
+            b("POST", f"/api/together/{sid}/join", {"diff": 0.9})
+            st_ = lambda cl, status, **kw: cl("POST", f"/api/together/{sid}/state", dict(status=status, **kw))[1]
+            st_(a, "riding")
+            st_(b, "riding", dist=40)
+            T[0] += 3.5
+            self.assertTrue(st_(a, "riding")["clock"]["running"])
+            T[0] += 10
+            st_(a, "riding")
+            # the server goes away for 30 s (the riders keep pedalling at home) and comes back
+            T[0] += 30
+            with wfserver._sess_lock:
+                wfserver._sess.clear()
+                wfserver._saved.clear()
+            self.assertGreaterEqual(wfserver.sess_load(T[0]), 1)
+            self.assertIn(sid, wfserver._sess)
+            s = a("GET", "/api/together")[1]["session"]
+            self.assertEqual(s["id"], sid)
+            self.assertTrue(s["clock"]["running"])  # nobody's app has posted yet: the grace period
+            self.assertAlmostEqual(s["clock"]["pos"], 40.5, places=1)
+            line = [r for r in s["riders"] if r["name"] == "tr_b"][0]
+            self.assertEqual((line["diff"], line["status"]), (0.9, "riding"))
+            T[0] += 2
+            st_(a, "riding")
+            self.assertTrue(st_(b, "riding")["clock"]["running"])
+            # a rider whose app never comes back stops the clock once the grace period is over
+            T[0] += 25
+            self.assertFalse(st_(a, "riding")["clock"]["running"])
+            # a pause made before the restart is still a pause after it
+            st_(b, "paused")
+            with wfserver._sess_lock:
+                wfserver._sess.clear()
+                wfserver._saved.clear()
+            wfserver.sess_load(T[0])
+            s = st_(a, "riding")["clock"]
+            self.assertEqual((s["running"], s["held"]), (False, ["tr_b"]))
+        finally:
+            wfserver.time.time = real
+
     def test_block_extras(self):
         ok = {"type": "steady", "dur": 60, "level": 1.5, "cadence": 95, "free": True, "text": [{"at": 5, "msg": "Go!"}]}
         wfserver.check_block(ok)

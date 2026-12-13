@@ -82,7 +82,10 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
   - Transport: both apps post their state to the server every ~2 s and read the partners' (polling is fine
     for 2-4 riders).
   - How it's built: server `/api/buddies`, `/api/events`, `/api/together` (docstring in wfserver.py; live
-    sessions in memory, so a server restart/deploy ends them and the apps ride on alone). The server owns
+    sessions in memory, saved to the `live` table on every real change (`sess_save`; effort/distance at most
+    every 10 s) and loaded at start (`sess_load`), so a restart/deploy doesn't end them: the apps retry
+    through the gap, and for 20 s after start everyone counts as still pedalling, so the clock doesn't stop
+    for a needless 3-2-1. A session the server doesn't know (404) still means: ride on alone). The server owns
     the shared clock (`sess_tick`): it runs while every rider who has started is pedalling (status
     `riding`; silent > 15 s counts as not, > 2 min = left behind), 3 s count before it (re)starts; invite
     rides wait for unanswered invites (10 min, or the host's "Start without them" = `/go`), planned rides
