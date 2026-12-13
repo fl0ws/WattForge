@@ -9,9 +9,16 @@
 @font-face { font-family: "PlexMono"; font-weight: 500; src: local("IBM Plex Mono Medium"), local("IBMPlexMono-Medium"), url("../../design/fonts/IBMPlexMono-Medium.ttf"); }
 
 :root {
+  --bg: #f4f4f2; --s1: #ffffff; --s2: #ecebe8; --line: rgba(0, 0, 0, 0.09); --line2: rgba(0, 0, 0, 0.18);
+  --text: #1c1c1e; --dim: #5d5c58; --faint: #8e8d88; --accent: #f07a12; --red: #df3447; --ok: #1d9a63;
+  --okline: rgba(29, 154, 99, 0.5); --scrim: rgba(20, 20, 20, 0.45);
+  --pad: 72px;
+}
+/* dark (Settings -> Screen & sound -> Look) */
+:root[data-theme="dark"] {
   --bg: #0b0b0c; --s1: #141416; --s2: #1c1c1f; --line: rgba(255, 255, 255, 0.09); --line2: rgba(255, 255, 255, 0.16);
   --text: #edece8; --dim: #9a9993; --faint: #63625e; --accent: #ff8a1f; --red: #ff4f5e; --ok: #3ccf8e;
-  --pad: 72px;
+  --okline: rgba(60, 207, 142, 0.5); --scrim: rgba(0, 0, 0, 0.72);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 22px/1.35 Plex, system-ui, sans-serif;
@@ -32,7 +39,7 @@ svg { display: block; }
 .tbtn { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 22px; border: 1px solid var(--line2); border-radius: 6px;
   font-size: 21px; font-weight: 500; color: var(--dim); }
 .tbtn svg { width: 28px; height: 28px; }
-.tbtn.on { color: var(--text); border-color: rgba(60, 207, 142, 0.5); }
+.tbtn.on { color: var(--text); border-color: var(--okline); }
 .tbtn.on svg { color: var(--ok); }
 .tbtn.icon { width: 72px; padding: 0; justify-content: center; }
 
@@ -106,7 +113,7 @@ dl.about dt { color: var(--dim); }
 dl.about dd { font-family: PlexMono, monospace; }
 
 /* ---------- sheets (add service, power) ---------- */
-.scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); display: grid; place-items: center; z-index: 10; }
+.scrim { position: absolute; inset: 0; background: var(--scrim); display: grid; place-items: center; z-index: 10; }
 .scrim[hidden] { display: none; }
 .sheet { width: 900px; background: var(--s1); border: 1px solid var(--line2); border-radius: 8px; padding: 44px 48px; }
 .sheet.high { align-self: start; margin-top: 60px; } /* leaves room for the on-screen keyboard ("top" is the header row) */

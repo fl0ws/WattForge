@@ -39,6 +39,7 @@ function demoApi(path, body) {
     { mac: '2', name: 'Living room speaker', kind: 'Speaker', paired: false, connected: false, near: true, rssi: -78 }] };
   if (path === '/api/close') st.stream = null;
   if (path === '/api/services') st.services = body.services;
+  if (path === '/api/theme') st.theme = body.theme;
   return { ok: true };
 }
 
@@ -47,6 +48,7 @@ async function refresh() {
   try {
     st = await api('/api/state');
   } catch { /* the service is restarting: keep showing the last state */ }
+  document.documentElement.dataset.theme = st.theme === 'dark' ? 'dark' : 'light';
   if (st.page) openSettings(st.page); // asked for from the corner ("Headsets…")
   render();
 }
@@ -129,7 +131,10 @@ function renderPage() {
     screen: () => {
       const v = st.volume;
       const outs = st.sinks || [];
+      const look = st.theme === 'dark' ? 'dark' : 'light';
       return `<h1>Screen &amp; sound</h1><div class="lead">${v ? 'Volume and brightness are also in the corner, bottom-left, while a film plays.' : 'No sound output found.'}</div>
+      <div class="rows" style="margin-bottom:24px"><div class="row"><div class="tx"><b>Look</b><span>Home screen and the corner buttons</span></div>
+        ${['light', 'dark'].map((t) => `<button class="act${look === t ? ' primary' : ''}" data-look="${t}">${t === 'light' ? 'Light' : 'Dark'}</button>`).join('')}</div></div>
       ${slider('Volume', 'vol', v ? v.value : 0, 0, 100, !v)}
       ${slider('Brightness', 'bri', st.brightness ?? 50, 1, 100, st.brightness == null)}
       ${outs.length > 1 ? `<div class="label" style="margin:44px 0 12px">Sound comes out of</div><div class="rows">${outs.map((o) => `
@@ -154,6 +159,7 @@ function wire() {
   document.querySelectorAll('[data-tog]').forEach((b) => { b.onclick = () => { const x = st.services[+b.dataset.tog]; x.on = !x.on; saveServices(); }; });
   document.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => { st.services.splice(+b.dataset.del, 1); saveServices(); }; });
   if ($('addrow')) $('addrow').onclick = openAdd;
+  document.querySelectorAll('[data-look]').forEach((b) => { b.onclick = () => { st.theme = b.dataset.look; api('/api/theme', { theme: b.dataset.look }).then(refresh); }; });
   document.querySelectorAll('[data-sink]').forEach((b) => { b.onclick = () => api('/api/sink', { id: +b.dataset.sink }).then(refresh); });
   if ($('rescan')) $('rescan').onclick = startBt;
   document.querySelectorAll('[data-bt]').forEach((b) => {

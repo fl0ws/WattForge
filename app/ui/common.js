@@ -61,7 +61,8 @@ function attr(el, name, value) {
 
 function repainter(el, a, b) {
   let flip = false;
-  const repaint = () => { DIRTY = false; if (!FULL_REPAINT) return; flip = !flip; el.style.backgroundColor = flip ? a : b; };
+  // a / b: two colours (or functions giving them) that look the same; swapping them forces a full redraw.
+  const repaint = () => { DIRTY = false; if (!FULL_REPAINT) return; flip = !flip; const c = flip ? a : b; el.style.backgroundColor = typeof c === 'function' ? c() : c; };
   for (const ev of ['pointerdown', 'pointerup', 'pointerleave', 'wheel', 'scroll']) {
     el.addEventListener(ev, () => requestAnimationFrame(repaint), true);
   }

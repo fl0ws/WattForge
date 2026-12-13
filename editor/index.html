@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WattForge · Workouts</title>
+<title>WattForge</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('wf.theme') === 'dark' ? 'dark' : 'light';</script>
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
 <div class="app">
   <header>
-    <div class="logo">Watt<span>Forge</span> · Workouts</div>
+    <a class="logo" href="#">Watt<span>Forge</span></a>
+    <nav id="nav" hidden><a href="#" data-v="dash">Dashboard</a><a href="#workouts" data-v="workouts">Workouts</a></nav>
     <div class="sp"></div>
     <label class="ftp">Your base watts <input id="ftp" type="number" min="50" max="600" step="5" inputmode="numeric"> W</label>
     <span class="sync" id="sync"></span>
+    <button class="themebtn" id="theme" aria-label="Light or dark theme"></button>
     <button class="btn sm" id="me" hidden></button>
   </header>
   <aside>

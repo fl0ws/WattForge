@@ -64,6 +64,7 @@ def load():
     except (OSError, ValueError):
         s = {}
     s.setdefault("services", [dict(x) for x in DEFAULT_SERVICES])
+    s.setdefault("theme", "light")
     return s
 
 
@@ -455,9 +456,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({
                 "page": page, "front": shown(), "stream": stream_info(), "services": settings["services"],
                 "volume": volume(), "sinks": sinks(), "brightness": brightness["value"], "headset": headset(),
+                "theme": settings["theme"],
             })
         if path == "/api/quick":  # small and cheap: polled by the corner
-            return self.send_json({"front": shown(), "stream": bool(stream_tabs())})
+            return self.send_json({"front": shown(), "stream": bool(stream_tabs()), "theme": settings["theme"]})
         if path == "/api/bt/devices":
             return self.send_json({"scanning": time.time() < _scan["until"], "devices": bt_devices()})
         if path.startswith("/api/"):
@@ -493,6 +495,12 @@ class Handler(SimpleHTTPRequestHandler):
                         {"name": str(s["name"])[:40], "url": str(s["url"]), "color": str(s.get("color", "#64748b")),
                          "on": bool(s.get("on", True))} for s in body["services"]]
                     save(settings)
+                ok = True
+            elif path == "/api/theme":
+                if body.get("theme") in ("light", "dark"):
+                    with _lock:
+                        settings["theme"] = body["theme"]
+                        save(settings)
                 ok = True
             elif path == "/api/volume":
                 set_volume(body["value"])

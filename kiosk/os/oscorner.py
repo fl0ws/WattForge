@@ -25,7 +25,7 @@ MARGIN = 24      # same distance from the edges as WattForge's corner
 SIZE = 72        # same size as WattForge's corner buttons
 CLOSE_AFTER_S = 8
 
-CSS = b"""
+CSS_DARK = b"""
 window { background: transparent; }
 * { font-family: "IBM Plex Sans", sans-serif; }
 .cbtn { min-width: 72px; min-height: 72px; padding: 0; border-radius: 6px; border: 1px solid rgba(255,255,255,0.16);
@@ -46,6 +46,30 @@ scale trough { min-height: 6px; background: rgba(255,255,255,0.16); border: 0; b
 scale highlight { background: #edece8; border: 0; border-radius: 0; }
 scale slider { min-width: 40px; min-height: 40px; margin: -17px 0; border-radius: 4px; background: #edece8; border: 0; box-shadow: none; }
 """
+
+CSS_LIGHT = b"""
+window { background: transparent; }
+* { font-family: "IBM Plex Sans", sans-serif; }
+.cbtn { min-width: 72px; min-height: 72px; padding: 0; border-radius: 6px; border: 1px solid rgba(0,0,0,0.14);
+  background: rgba(250, 250, 248, 0.85); box-shadow: none; }
+.cbtn.on { background: #f07a12; border-color: #f07a12; }
+.panel { padding: 26px 28px 22px; border-radius: 8px; background: #ffffff; border: 1px solid rgba(0,0,0,0.16); }
+.lbl { color: #5d5c58; font-size: 15px; font-family: "IBM Plex Mono", monospace; letter-spacing: 2px; }
+.val { color: #1c1c1e; font-size: 22px; font-family: "IBM Plex Mono", monospace; }
+.name { color: #1c1c1e; font-size: 22px; font-weight: 600; }
+.sub { color: #5d5c58; font-size: 16px; }
+.q { color: #1c1c1e; font-size: 28px; font-weight: 600; }
+.btn { min-height: 60px; padding: 0 24px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.18); box-shadow: none;
+  font-size: 19px; font-weight: 600; color: #1c1c1e; background: transparent; }
+.btn.primary { background: #f07a12; border-color: #f07a12; color: #140a00; }
+.btn.off { color: #df3447; }
+.sep { background: rgba(0,0,0,0.09); min-height: 1px; }
+scale trough { min-height: 6px; background: rgba(0,0,0,0.18); border: 0; border-radius: 0; }
+scale highlight { background: #1c1c1e; border: 0; border-radius: 0; }
+scale slider { min-width: 40px; min-height: 40px; margin: -17px 0; border-radius: 4px; background: #1c1c1e; border: 0; box-shadow: none; }
+"""
+
+THEME = {"theme": "light"}  # from wfos (Settings -> Screen & sound -> Look)
 
 
 def log(msg):
@@ -73,7 +97,10 @@ def icon(draw):
     area.set_size_request(SIZE, SIZE)
 
     def on_draw(_a, cr):
-        cr.set_source_rgba(0.93, 0.93, 0.91, 1)
+        if THEME["theme"] == "dark":
+            cr.set_source_rgba(0.93, 0.93, 0.91, 1)
+        else:
+            cr.set_source_rgba(0.11, 0.11, 0.12, 1)
         cr.set_line_width(3.0)
         cr.set_line_cap(1)
         cr.set_line_join(1)
@@ -108,9 +135,9 @@ class Corner(Gtk.Window):
             GtkLayerShell.set_anchor(self, edge, True)
             GtkLayerShell.set_margin(self, edge, MARGIN)
         GtkLayerShell.set_exclusive_zone(self, 0)
-        prov = Gtk.CssProvider()
-        prov.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(screen, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.css = Gtk.CssProvider()
+        self.css.load_from_data(CSS_LIGHT)
+        Gtk.StyleContext.add_provider_for_screen(screen, self.css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add(outer)
@@ -266,6 +293,11 @@ class Corner(Gtk.Window):
                 # Home only makes sense while the film (or a WattForge connect page) is in front.
                 self.homebtn.set_visible(r.get("front") in ("stream", "page"))
                 self.resize(1, 1)
+                t = "dark" if r.get("theme") == "dark" else "light"
+                if t != THEME["theme"]:
+                    THEME["theme"] = t
+                    self.css.load_from_data(CSS_DARK if t == "dark" else CSS_LIGHT)
+                    self.queue_draw()
         call("/api/quick", done=got)
         return True
 

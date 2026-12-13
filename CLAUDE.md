@@ -162,6 +162,11 @@ Rust (`src/`):
   **today's plan** first (website: "Add to plan" on a workout, "Coming up" list; `GET/POST
   /api/plan`, synced to `server-plan.json` with the workouts). The csv header carries `# ftp=`,
   `# test=`, `# maxhr=`.
+- **Light / dark (2026-12-13, light is the default)**: website (sun/moon button in the header, kept in
+  localStorage `wf.theme`), WattForge OS (Settings -> Screen & sound -> Look; wfos `theme` setting, the corner
+  `oscorner.py` follows it via `/api/quick`) and the app's panel (Settings -> Look, config `theme`). Colours
+  are CSS variables with `:root[data-theme="dark"]` overrides (panel: `--ink` = the RGB of fills/lines).
+  The widgets over the film and the corner buttons stay Bare HUD (white) in both.
 - Look (2026-12-07): **Bare HUD** (direction C of `design/restyle.html`): no panels, white text and
   thin lines straight on the film, IBM Plex (OFL; bundled in `app/ui/fonts/`, installed on the Pi).
   Readability comes from a thin dark outline under the glyphs (`-webkit-text-stroke` +
@@ -181,6 +186,12 @@ Rust (`src/`):
   they tick "Other riders can use it"; others then see it (with the author) and can star it or make
   their own copy; only the author changes the original. The app lists favourites, then the rider's
   own. Rides saved from the app go to the rider's account (list + .fit download on the website).
+- **Dashboard (2026-12-13)**: the website's start page when signed in (`editor/dashboard.js`; `#` = log,
+  `#ride=<id>` = one ride, `#workouts[=<id>]` = the editor). Activity log of saved rides (stats, power trace
+  coloured by effort, achievements), streak + week strip, last 12 weeks, totals (week/month/year/all),
+  personal records, milestones (decided: records + milestones, no badges/levels). All worked out in the
+  browser from `GET /api/rides`; the app sends the full summary + `trace`/`hrTrace` (120 averages) on
+  Save, the server keeps only known fields (`clean_ride`). Rides saved before this have no graph.
 - `editor/` with a server: sign-in / make-account dialog (`#join=<invite>` links), list grouped as
   Favourites / Yours / From other riders, star, share toggle, read-only view + "Make my own copy" for
   others' workouts, account dialog (pairing code for the app, connected apps, rides, invites for the

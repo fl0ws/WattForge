@@ -1,7 +1,8 @@
 // The panel above the corner: first start, start, workouts, ride menu, settings, gear, summary,
 // rides. Rust says which view is open ("view" event); this page draws it.
 const root = $('root');
-const repaint = repainter(root, 'rgb(23, 18, 12)', 'rgba(23, 18, 12, 0.996)');
+const dark = () => document.documentElement.dataset.theme === 'dark';
+const repaint = repainter(root, () => (dark() ? 'rgb(23, 18, 12)' : 'rgb(251, 250, 247)'), () => (dark() ? 'rgba(23, 18, 12, 0.996)' : 'rgba(251, 250, 247, 0.996)'));
 autoFit(root);
 
 let view = { panel: null, riding: false, out: false };
@@ -304,7 +305,7 @@ const VIEWS = {
     return `${header(`${esc(w.name)}${w.fav ? ' <span class="own fav">★</span>' : ''}`, 'workouts')}
       ${w.description ? `<p class="sub desc">${esc(w.description)}</p>` : ''}
       <div class="bigprof"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-        <line x1="0" x2="${W}" y1="${y(1)}" y2="${y(1)}" stroke="rgba(255,255,255,0.35)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>${path}</svg>
+        <line x1="0" x2="${W}" y1="${y(1)}" y2="${y(1)}" style="stroke:rgba(var(--ink),0.35)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>${path}</svg>
         <span class="lbl" style="top:calc(${y(1) / H * 100}% - 18px)">${Math.round(ftp)} W (base)</span>
         <div class="tl"><span>0:00</span><span>${mmss(w.total / 2)}</span><span>${mmss(w.total)}</span></div></div>
       <div class="stats wide">${stat(mmss(w.total), 'Length')}${stat(Math.round(work / w.total * ftp) + ' W', 'Average')}${stat(maxW + ' W', 'Hardest')}${stat(Math.round(work * ftp / 1000), 'kJ')}</div>
@@ -349,6 +350,8 @@ const VIEWS = {
          <div class="row"><div class="tx">Disconnect this device<small>Your workouts leave this list; rides on this device stay</small></div>${btn('server-off', 'Disconnect', 'small-btn')}</div>`
       : `<div class="row"><div class="tx">Your account<small>Your workouts and favourites from the WattForge website, and a place for your rides. Opens your browser to connect.</small></div>${btn('server-on', 'Connect', 'small-btn')}</div>`;
     return `${header('Settings', view.riding ? 'ride' : 'start')}<div class="scroll">
+      <div class="row"><div class="tx">Look<small>This panel's colours. The widgets over the film stay white.</small></div>
+        <div class="seg">${btn('theme', 'Light', d.theme !== 'dark' ? 'on' : '', 'data-arg="light"')}${btn('theme', 'Dark', d.theme === 'dark' ? 'on' : '', 'data-arg="dark"')}</div></div>
       <div class="row"><div class="tx">Pop up at step changes<small>With the small widget showing, the full widgets come out for the last 5 s of a step and the first 10 s of the next.</small></div>
         ${btn('peek', '', 'toggle' + (d.peek ? ' on' : ''))}</div>
       <div class="row"><div class="tx">Stronger shadow<small>For bright films: darker shadow and a soft dark patch behind the widgets' numbers.</small></div>
@@ -458,6 +461,7 @@ async function render(reload = false) {
   if (!v) { shownView = null; return; }
   if (!data || reload || v !== shownView) data = await invoke('panel_data');
   if (!gear) gear = await invoke('gear');
+  document.documentElement.dataset.theme = data.theme === 'dark' ? 'dark' : 'light';
   if (v !== shownView) {
     if (v === 'setup') { setupStep = 1; ftpDraft = data.ftp; }
     if (v !== 'settings') note = '';
@@ -534,6 +538,7 @@ const ACT = {
   },
   pedal: () => invoke('sim_pedal', { on: !(ride && ride.pedaling) }),
   drop: (a, kind) => invoke('sim_drop', { kind }),
+  theme: async (a) => { await invoke('set_settings', { theme: a }); render(true); },
   shadow: async () => { await invoke('set_settings', { strongShadow: !data.strongShadow }); render(true); },
   guard: async () => { await invoke('set_settings', { cadenceGuard: !data.cadenceGuard }); render(true); },
   maxhr: async (a) => { const v = data.maxHr ? data.maxHr + +a : 185; await invoke('set_settings', { maxHr: v < 100 ? 0 : v }); render(true); },

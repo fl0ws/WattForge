@@ -51,6 +51,7 @@
         if (cmd === 'ride_trace') return Array.from({ length: 120 }, (_, i) => Math.round(150 + (Math.floor(i / 12) % 2 ? 80 : 0) + Math.sin(i) * 8));
         if (cmd === 'server_upload' || cmd === 'strava_upload') { const r = fake.data.rides.find((x) => x.id === args.id); r[cmd === 'server_upload' ? 'server' : 'strava'].status = 'done'; setTimeout(() => emit('rides', null)); return null; }
         if (cmd === 'gear') return fake.gear;
+        if (cmd === 'set_settings' && args.theme) { fake.data.theme = args.theme; return null; }
         if (cmd === 'gear_choose') { const g = fake.gear[args.kind]; g.chosen = g.found.find((f) => f.id === args.id); g.link = 'ok'; return setTimeout(() => emit('gear', JSON.parse(JSON.stringify(fake.gear)))); }
         if (cmd === 'gear_forget') { const g = fake.gear[args.kind]; g.chosen = null; g.link = null; return setTimeout(() => emit('gear', JSON.parse(JSON.stringify(fake.gear)))); }
         if (cmd === 'ride_view') { fake.view.summary = args.id; fake.view.panel = 'summary'; return setTimeout(() => emit('view', { ...fake.view })); }

@@ -24,7 +24,9 @@ sends it once (POST /api/pair/claim) and gets a device key (Bearer) back.
   POST   /api/pair/claim {code,device}    (app) -> {key, name}
   GET    /api/devices / DELETE /api/devices/<id>   paired apps
   GET    /api/rides                       your rides; PUT /api/rides/<id> {ride, fit (base64)} (app)
-  GET    /api/rides/<id>.fit              download; DELETE /api/rides/<id>
+  GET    /api/rides/<id>.json             one ride; /api/rides/<id>.fit download; DELETE /api/rides/<id>
+         (a ride = the app's summary: totals, NP, TSS, bests, HR zones, trace / hrTrace = averages
+         over ~120 equal parts of the moving time)
   GET    /api/invites / POST /api/invites (admin)
   GET    /api/plan?from=YYYY-MM-DD&days=N  your training plan: [{id, day, workout, name, total}]
   POST   /api/plan {day, workout}         put a workout on a day; DELETE /api/plan/<id>
@@ -71,6 +73,40 @@ def now():
 
 def iso(t=None):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+# ---------- rides ----------
+
+def _num(v, lo=0, hi=1e9):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def _series(v, n=400, hi=5000):
+    """A trace from the app: a list of numbers or nulls (gaps), at most n long."""
+    if not isinstance(v, list):
+        return None
+    return [round(x) if _num(x, 0, hi) is not None else None for x in v[:n]]
+
+
+def clean_ride(r):
+    """The ride summary the app sends, keeping only known fields of the right type."""
+    out = {"name": str(r.get("name") or "Ride")[:80]}
+    start = r.get("start")
+    out["start"] = start if isinstance(start, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", start) else None
+    for k, hi in (("movingS", 1e6), ("elapsedS", 1e6), ("kj", 1e5), ("avgPower", 5000), ("maxPower", 5000),
+                  ("avgHr", 255), ("maxHr", 255), ("avgCadence", 255), ("distanceKm", 5000), ("np", 5000),
+                  ("tss", 5000), ("intensity", 5), ("ftp", 2000), ("ftpSuggest", 2000)):
+        out[k] = _num(r.get(k), 0, hi)
+    out["recovered"] = r.get("recovered") is True
+    out["test"] = r.get("ftpWhy") == "ramp" or r.get("test") == "ramp"
+    best = r.get("best") if isinstance(r.get("best"), list) else []
+    out["best"] = [{"secs": int(x["secs"]), "watts": int(x["watts"])} for x in best[:12]
+                   if isinstance(x, dict) and _num(x.get("secs"), 1, 1e5) and _num(x.get("watts"), 0, 5000) is not None]
+    zones = r.get("hrZones") if isinstance(r.get("hrZones"), list) else []
+    out["hrZones"] = [int(z) if _num(z, 0, 1e6) is not None else 0 for z in zones[:5]]
+    out["trace"] = _series(r.get("trace")) or []
+    out["hrTrace"] = _series(r.get("hrTrace"), hi=255) or []
+    return out
 
 
 # ---------- storage ----------
@@ -568,6 +604,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reply(204)
 
         # -- rides
+        m = re.fullmatch(r"/api/rides/([A-Za-z0-9_-]{1,80})\.json", path)
+        if m and method == "GET":
+            r = q("SELECT * FROM rides WHERE user_id = ? AND id = ?", uid, m.group(1))
+            if not r:
+                return self.reply(404, {"error": "no such ride"})
+            return self.reply(200, dict(json.loads(r[0]["meta"]), id=r[0]["id"], uploaded=iso(r[0]["uploaded"])))
         if path == "/api/rides" and method == "GET":
             return self.reply(200, [dict(json.loads(r["meta"]), id=r["id"], uploaded=iso(r["uploaded"]))
                                     for r in q("SELECT * FROM rides WHERE user_id = ? ORDER BY id DESC", uid)])
@@ -591,9 +633,7 @@ class Handler(SimpleHTTPRequestHandler):
                 b = self.body(MAX_RIDE)
                 if not isinstance(b, dict) or not isinstance(b.get("ride"), dict):
                     raise ValueError("needs ride")
-                meta = {k: b["ride"].get(k) for k in ("name", "start", "movingS", "elapsedS", "kj", "avgPower",
-                                                      "maxPower", "avgHr", "avgCadence")}
-                meta["name"] = str(meta["name"] or "Ride")[:80]
+                meta = clean_ride(b["ride"])
                 if b.get("fit"):
                     data = base64.b64decode(b["fit"], validate=True)
                     if data[8:12] != b".FIT":

@@ -355,6 +355,15 @@ pub fn discard(dir: &Path, id: &str) -> std::io::Result<()> {
 
 /// The ride's power in `n` slices (average of each, pauses left out; None = no power then).
 pub fn power_trace(dir: &Path, id: &str, n: usize) -> Vec<Option<u16>> {
+    trace(dir, id, n, |r| r.power.map(u32::from))
+}
+
+/// Heart rate the same way (empty-ish without a strap).
+pub fn hr_trace(dir: &Path, id: &str, n: usize) -> Vec<Option<u16>> {
+    trace(dir, id, n, |r| r.hr.map(u32::from))
+}
+
+fn trace(dir: &Path, id: &str, n: usize, value: impl Fn(&Rec) -> Option<u32>) -> Vec<Option<u16>> {
     let Ok((_, recs)) = read_csv(&dir.join(format!("{id}.csv"))) else { return Vec::new() };
     let moving: Vec<&Rec> = recs.iter().filter(|r| !r.paused).collect();
     if moving.is_empty() || n == 0 {
@@ -364,7 +373,7 @@ pub fn power_trace(dir: &Path, id: &str, n: usize) -> Vec<Option<u16>> {
     (0..n)
         .map(|i| {
             let part = &moving[i * moving.len() / n..(i + 1) * moving.len() / n];
-            let p: Vec<u32> = part.iter().filter_map(|r| r.power.map(u32::from)).collect();
+            let p: Vec<u32> = part.iter().filter_map(|r| value(r)).collect();
             (!p.is_empty()).then(|| (p.iter().sum::<u32>() / p.len() as u32) as u16)
         })
         .collect()

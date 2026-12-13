@@ -1,6 +1,7 @@
 // WattForge workout editor. Plain JS, no build step. Saves to the WattForge server when the page
 // is served by one (server/), otherwise to this browser (localStorage).
 import { ZONES, zoneOf, flatten, totalSecs, validate, slug, toZwo, importFile } from './formats.js';
+import { dashboard } from './dashboard.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -301,11 +302,11 @@ function drawChart() {
     }
     const x0 = x(s.t0), x1 = x(s.t0 + s.dur);
     body += `<polygon points="${x0},${VH} ${x0},${y(s.from)} ${x1},${y(s.to)} ${x1},${VH}" fill="${fill}" opacity="${selKey === null || on ? 1 : 0.45}"
-      ${on ? 'stroke="#fff" stroke-width="2" vector-effect="non-scaling-stroke"' : ''}/>`;
-    body += `<line x1="${x1}" x2="${x1}" y1="0" y2="${VH}" stroke="#0b0b0c" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+      ${on ? 'style="stroke:var(--sel)" stroke-width="2" vector-effect="non-scaling-stroke"' : ''}/>`;
+    body += `<line x1="${x1}" x2="${x1}" y1="0" y2="${VH}" style="stroke:var(--s1)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
   });
   const grid = [0.5, 0.75, 1, 1.25, 1.5, 2].filter((f) => f < top).map((f) =>
-    `<line x1="0" x2="${VW}" y1="${y(f)}" y2="${y(f)}" stroke="rgba(255,255,255,${f === 1 ? 0.28 : 0.1})" stroke-dasharray="${f === 1 ? '' : '4 6'}" vector-effect="non-scaling-stroke"/>`).join('');
+    `<line x1="0" x2="${VW}" y1="${y(f)}" y2="${y(f)}" style="stroke:var(${f === 1 ? '--grid2' : '--grid'})" stroke-dasharray="${f === 1 ? '' : '4 6'}" vector-effect="non-scaling-stroke"/>`).join('');
   const axis = [0.5, 1, 1.5, 2].filter((f) => f < top).map((f) =>
     `<div class="axis" style="top:calc(${(y(f) / VH) * 100}% - 15px)">${pct(f)} % · ${Math.round(f * ftp)} W</div>`).join('');
   // repeat brackets (top level and nested), as HTML labels so the text isn't stretched
@@ -324,7 +325,7 @@ function drawChart() {
   };
   walk(cur.blocks, 0, []);
   const labels = brackets.map((b) => `<button class="rep" data-path="${b.key}" style="position:absolute;left:${(b.t0 / total) * 100}%;width:${((b.t1 - b.t0) / total) * 100}%;
-    top:${4 + b.depth * 24}px;height:22px;border-top:2px solid ${selKeys.includes(b.key) ? 'var(--accent)' : 'rgba(255,255,255,0.45)'};
+    top:${4 + b.depth * 24}px;height:22px;border-top:2px solid ${selKeys.includes(b.key) ? 'var(--accent)' : 'var(--grid2)'};
     font:600 13px PlexMono;color:${selKeys.includes(b.key) ? 'var(--accent)' : 'var(--text)'};text-align:left;padding-left:4px">${b.label}</button>`).join('');
   $('svg').innerHTML = `<defs>${defs}</defs>${grid}${body}`;
   $('overlay').innerHTML = `${axis}${labels}<div class="hint">${many() ? 'Shift-click (or "Select the next one too") to add blocks' : sel ? 'Drag up/down: level · drag the right edge: length · Shift-click: select several' : 'Tap a block to change it'}</div>`;
@@ -633,6 +634,7 @@ function totals() {
 }
 
 function render(chartOnly = false) {
+  if (document.querySelector('.app').classList.contains('dash')) return renderList(); // the dashboard owns <main>
   if (!cur) {
     $('main').innerHTML = `<div class="empty"><h2>Workouts</h2>
       Pick a workout on the left, make a new one, or import a <span class="mono">.zwo</span>, <span class="mono">.erg</span> or <span class="mono">.mrc</span> file.
@@ -769,8 +771,36 @@ function showSync() {
   if (store.me) $('me').textContent = `${store.me.name} ▾`;
 }
 $('me').onclick = () => account();
+// light / dark (the choice is kept in this browser; light by default)
+const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
+function showTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  $('theme').innerHTML = dark ? SUN : MOON;
+  $('theme').title = dark ? 'Light theme' : 'Dark theme';
+}
+$('theme').onclick = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  localStorage.setItem('wf.theme', dark ? 'dark' : 'light');
+  showTheme();
+};
+showTheme();
 // An invite link opened in a tab that already shows this page: start over with it.
-addEventListener('hashchange', () => { if (location.hash.includes('join=')) location.reload(); });
+addEventListener('hashchange', () => { if (location.hash.includes('join=')) location.reload(); else route(); });
+
+// ---------- pages: the dashboard (#, #ride=<id>) and the workouts (#workouts, #workouts=<id>) ----------
+function route() {
+  const h = location.hash.slice(1);
+  const dash = store.mode === 'server' && !!store.me && !h.startsWith('workouts');
+  document.querySelector('.app').classList.toggle('dash', dash);
+  $('nav').hidden = store.mode !== 'server' || !store.me;
+  $('nav').querySelectorAll('a').forEach((a) => a.classList.toggle('on', (a.dataset.v === 'dash') === dash));
+  if (dash) return dashboard($('main'), { req: store.req.bind(store), me: store.me, ftp, rideId: new URLSearchParams(h).get('ride') });
+  const id = h.startsWith('workouts=') ? decodeURIComponent(h.slice(9)) : null;
+  if (id && all.some((w) => w.id === id) && (!cur || cur.id !== id)) return open(id);
+  render();
+}
 $('acctdlg').onclick = (e) => { if (e.target === $('acctdlg')) $('acctdlg').hidden = true; };
 
 // ---------- account dialog ----------
@@ -824,4 +854,4 @@ async function account(note = '') {
 await store.init();
 try { all = await store.list(); } catch { all = store.local(); }
 showSync();
-render();
+route();

@@ -141,6 +141,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(app("PUT", "/api/rides/x", {"ride": {}, "fit": base64.b64encode(b"nope").decode()})[0], 400)
         rides = b("GET", "/api/rides")[1]
         self.assertEqual((rides[0]["id"], rides[0]["kj"]), ("20261207-101500", 300))
+        full = {"name": "Over-unders", "start": "2026-12-07T10:15:00Z", "movingS": 3600, "kj": 700, "distanceKm": 31.2,
+                "np": 210, "tss": 80.5, "best": [{"secs": 60, "watts": 300, "pb": True}, {"secs": "x"}], "hrZones": [60, 1200],
+                "trace": [100, None, 250.4, "bad", -5], "hrTrace": [120, 300], "ftpWhy": "ramp", "evil": "<script>"}
+        self.assertEqual(app("PUT", "/api/rides/20261208-090000", {"ride": full, "fit": fit})[0], 204)
+        one = b("GET", "/api/rides/20261208-090000.json")[1]
+        self.assertEqual(one["best"], [{"secs": 60, "watts": 300}])
+        self.assertEqual(one["trace"], [100, None, 250, None, None])
+        self.assertEqual(one["hrTrace"], [120, None])
+        self.assertEqual((one["distanceKm"], one["test"], one["start"]), (31.2, True, "2026-12-07T10:15:00Z"))
+        self.assertNotIn("evil", one)
+        self.assertEqual(a("GET", "/api/rides/20261208-090000.json")[0], 404)
+        self.assertEqual(b("DELETE", "/api/rides/20261208-090000")[0], 204)
         self.assertEqual(a("GET", "/api/rides")[1], [])  # someone else's
         st, data = b("GET", "/api/rides/20261207-101500.fit")
         self.assertEqual(data[8:12], b".FIT")

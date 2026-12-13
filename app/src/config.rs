@@ -31,6 +31,8 @@ pub struct Config {
     pub peek: bool,
     /// Bright films: more shadow behind the widgets' text and a soft dark halo.
     pub strong_shadow: bool,
+    /// The panel's colours: "light" (default) or "dark". The widgets over the film don't change.
+    pub theme: String,
     /// Low-cadence protection: ease the ERG target off while the rider grinds.
     pub cadence_guard: bool,
     /// For heart-rate zones (Z1..Z5 = <60/70/80/90 % / above).
@@ -111,6 +113,7 @@ impl Default for Config {
             full: true,
             peek: true,
             strong_shadow: false,
+            theme: "light".into(),
             cadence_guard: true,
             max_hr: None,
             gear: Remembered::default(),

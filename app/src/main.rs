@@ -197,6 +197,7 @@ fn panel_data(st: State<AppState>) -> Value {
         "full": c.full,
         "peek": c.peek,
         "strongShadow": c.strong_shadow,
+        "theme": c.theme,
         "strava": { "connected": c.strava.connected(), "athlete": c.strava.athlete, "autoUpload": c.strava.auto_upload },
         "rides": rides,
         "server": { "url": c.workout_server.url, "name": c.workout_server.name, "connected": !c.workout_server.key.is_empty(), "count": c.workout_server.count, "syncedAt": c.workout_server.synced_at, "error": c.workout_server.error },
@@ -416,9 +417,13 @@ fn set_settings(
     strong_shadow: Option<bool>,
     cadence_guard: Option<bool>,
     max_hr: Option<u32>,
+    theme: Option<String>,
 ) {
     {
         let mut c = st.config.lock().unwrap();
+        if let Some(t) = theme {
+            c.theme = if t == "dark" { "dark".into() } else { "light".into() };
+        }
         if let Some(g) = cadence_guard {
             c.cadence_guard = g;
         }
@@ -599,6 +604,11 @@ fn send_to_server(app: &AppHandle, id: &str) {
         let start = chrono_free_iso(ride.start);
         let mut meta = meta;
         meta["start"] = json!(start);
+        meta["trace"] = json!(recorder::power_trace(&dir, &ride.id, 120));
+        let hr = recorder::hr_trace(&dir, &ride.id, 120);
+        if hr.iter().any(Option::is_some) {
+            meta["hrTrace"] = json!(hr);
+        }
         ride.server = match library::upload_ride(&server, &ride.id, &meta, &recorder::fit_path(&dir, &ride.id)) {
             Ok(()) => recorder::Upload { status: "done".into(), ..Default::default() },
             Err(e) => recorder::Upload { status: "error".into(), activity_id: None, error: Some(e) },
