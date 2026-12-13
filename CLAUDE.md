@@ -58,8 +58,8 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
   own settings (bottom-left corner: Home + quick controls that pop up over the film); WattForge owns
   the bottom-right corner and never knows what plays. Home keeps the streaming tab open, so
   "Continue" resumes the film. Mockup: `design/kiosk.html`.
-- **Ride together (decided 2026-12-13, not built yet)**: mockup `design/together.html` (serve the repo, then
-  /design/together.html; states: riding, paused, 3-2-1, 3 riders, invite, small). riding *together*, never a race (riders differ a lot
+- **Ride together (decided 2026-12-13, not built yet)**: mockup `design/together.html` (opens straight from disk: `python3 design/together-pack.py`
+  bakes the app/ui files into it, run it again after changing app/ui; states: riding, paused, 3-2-1, 3 riders, invite, small). riding *together*, never a race (riders differ a lot
   in fitness; the owner's brother has sarcoidosis). Voice stays on a phone call; no leaderboard, no winner.
   - Buddies: riders add each other on the website (request + accept); only buddies can invite you and only
     they get your live data.
