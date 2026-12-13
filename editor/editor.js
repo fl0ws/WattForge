@@ -768,7 +768,7 @@ function showSync() {
   if (store.mode === 'server' && !showSync.planned) { showSync.planned = true; loadPlan(); }
   setSync(store.mode === 'server' ? `${all.filter((w) => w.mine).length} yours · ${all.filter((w) => w.fav).length} starred` : 'This browser only', store.mode === 'server' ? 'ok' : '');
   $('me').hidden = !store.me;
-  if (store.me) $('me').textContent = `${store.me.name} ▾`;
+  if (store.me) $('me').textContent = `${store.me.display || store.me.name} ▾`;
 }
 $('me').onclick = () => account();
 // light / dark (the choice is kept in this browser; light by default)
@@ -813,8 +813,12 @@ async function account(note = '') {
   ]).catch((e) => { alert(e.message); return [[], [], null]; });
   const link = (code) => `${location.origin}${location.pathname}#join=${code}`;
   $('acct').innerHTML = `
-    <div class="title"><h2>${esc(store.me.name)}</h2><button class="btn sm" id="aclose">Close</button></div>
+    <div class="title"><h2>${esc(store.me.display || store.me.name)}</h2><button class="btn sm" id="aclose">Close</button></div>
     ${note}
+    <section><h4>Your name</h4>
+      <p>What other riders see: on workouts you share, and when you ride together. You still sign in as <b>${esc(store.me.name)}</b>.</p>
+      <form id="dnform" class="rowx"><input id="dname" maxlength="40" placeholder="${esc(store.me.name)}" value="${esc(store.me.display && store.me.display !== store.me.name ? store.me.display : '')}">
+        <button class="btn sm">Save</button></form></section>
     <section><h4>Connect WattForge</h4>
       <p>In WattForge: Settings → Your workouts → Connect. Type this server's address, then the code below.</p>
       <div id="pairbox"><button class="btn primary" id="pair">Show a code</button></div></section>
@@ -843,6 +847,14 @@ async function account(note = '') {
     await store.req('DELETE', `api/rides/${encodeURIComponent(b.dataset.ride)}`); account();
   }; });
   if ($('invite')) $('invite').onclick = async () => { await store.req('POST', 'api/invites'); account(); };
+  $('dnform').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      store.me = { ...store.me, ...(await store.req('POST', 'api/me', { display: $('dname').value })) };
+      $('me').textContent = `${store.me.display || store.me.name} ▾`;
+      account('<p class="ok">Name saved.</p>');
+    } catch (err) { account(`<p class="err">${esc(err.message)}</p>`); }
+  };
   $('pwform').onsubmit = async (e) => {
     e.preventDefault();
     try { await store.req('POST', 'api/password', { old: $('pwold').value, new: $('pwnew').value }); account('<p class="ok">Password changed.</p>'); }

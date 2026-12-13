@@ -143,6 +143,16 @@ pub fn sync(dir: &Path, s: &WorkoutServer) -> Result<usize, String> {
     Ok(list.len())
 }
 
+/// The name other riders see (it can change on the website any time); None if the server doesn't say.
+pub fn display_name(s: &WorkoutServer) -> Option<String> {
+    let r = client().get(format!("{}/api/me", s.url)).bearer_auth(&s.key).send().ok()?;
+    if r.status().as_u16() != 200 {
+        return None;
+    }
+    let j: serde_json::Value = r.json().ok()?;
+    j["display"].as_str().or(j["name"].as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// Ids of the starred workouts from the last sync.
 pub fn favs(dir: &Path) -> Vec<String> {
     std::fs::read(dir.join(FAVS)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()

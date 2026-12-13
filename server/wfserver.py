@@ -12,7 +12,8 @@ sends it once (POST /api/pair/claim) and gets a device key (Bearer) back.
   POST   /api/join      {code,name,password}   make an account from an invite (signs in)
   POST   /api/login     {name,password}        sign in (cookie)
   POST   /api/logout
-  GET    /api/me                          {name, admin}
+  GET    /api/me                          {name, display, admin}  (name = sign-in name)
+  POST   /api/me        {display}         the name other riders see (empty = the sign-in name)
   POST   /api/password  {old,new}
   GET    /api/workouts                    yours + public ones: [{..., owner, mine, fav, public}]
   POST   /api/workouts                    new workout (body = workout), returns it with its id
@@ -141,7 +142,22 @@ def db():
         _db.row_factory = sqlite3.Row
         _db.execute("PRAGMA journal_mode=WAL")
         _db.executescript(SCHEMA)
+        # Added 2026-12-13: the name other riders see (the sign-in name stays private).
+        if "display" not in [r[1] for r in _db.execute("PRAGMA table_info(users)")]:
+            _db.execute("ALTER TABLE users ADD COLUMN display TEXT NOT NULL DEFAULT ''")
     return _db
+
+
+def shown(u):
+    """The name other riders see: the display name, or the sign-in name until one is set."""
+    return (u["display"] if "display" in u.keys() else "") or u["name"]
+
+
+def clean_display(v):
+    v = re.sub(r"\s+", " ", str(v or "")).strip()
+    if any(ord(ch) < 32 for ch in v) or len(v) > 40:
+        raise ValueError("the name can be at most 40 characters")
+    return v
 
 
 def q(sql, *args):
@@ -311,7 +327,7 @@ def workout_json(r, uid):
             "mine": r["owner"] == uid, "fav": bool(r["fav"])}
 
 
-WORKOUT_SELECT = """SELECT w.*, u.name AS owner_name, (f.user_id IS NOT NULL) AS fav FROM workouts w
+WORKOUT_SELECT = """SELECT w.*, COALESCE(NULLIF(u.display, ''), u.name) AS owner_name, (f.user_id IS NOT NULL) AS fav FROM workouts w
   LEFT JOIN users u ON u.id = w.owner LEFT JOIN favs f ON f.workout_id = w.id AND f.user_id = ?"""
 
 
@@ -429,7 +445,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not ok:
                 failed(ip)
                 return self.reply(401, {"error": "wrong name or password"})
-            return self.reply(200, {"name": u["name"], "admin": bool(u["admin"])}, cookie=new_key(u["id"], "web"))
+            return self.reply(200, {"name": u["name"], "display": shown(u), "admin": bool(u["admin"])}, cookie=new_key(u["id"], "web"))
 
         if path == "/api/join" and method == "POST":
             if too_many(ip):
@@ -459,7 +475,7 @@ class Handler(SimpleHTTPRequestHandler):
                 failed(ip)
                 return self.reply(403, {"error": "this invite doesn't work (used already, or mistyped)"})
             log(f"new account {name}{' (admin)' if r[1] else ''}")
-            return self.reply(200, {"name": name, "admin": r[1]}, cookie=new_key(r[0], "web"))
+            return self.reply(200, {"name": name, "display": name, "admin": r[1]}, cookie=new_key(r[0], "web"))
 
         if path == "/api/pair/claim" and method == "POST":
             if too_many(ip):
@@ -480,7 +496,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.reply(403, {"error": "that code doesn't work (mistyped, used, or older than 10 minutes)"})
             u = q1("SELECT * FROM users WHERE id = ?", r["user_id"])
             log(f"paired {device!r} with {u['name']}")
-            return self.reply(200, {"key": new_key(u["id"], "device", device), "name": u["name"]})
+            return self.reply(200, {"key": new_key(u["id"], "device", device), "name": shown(u)})
 
         user, key = self.who()
         if not user:
@@ -491,7 +507,12 @@ class Handler(SimpleHTTPRequestHandler):
             q("DELETE FROM keys WHERE id = ?", key["id"])
             return self.reply(204, cookie="")
         if path == "/api/me" and method == "GET":
-            return self.reply(200, {"name": user["name"], "admin": bool(user["admin"]), "device": key["kind"] == "device"})
+            return self.reply(200, {"name": user["name"], "display": shown(user), "admin": bool(user["admin"]),
+                                    "device": key["kind"] == "device"})
+        if path == "/api/me" and method == "POST":
+            d = clean_display((self.body() or {}).get("display"))
+            q("UPDATE users SET display = ? WHERE id = ?", d, uid)
+            return self.reply(200, {"name": user["name"], "display": d or user["name"], "admin": bool(user["admin"])})
         if path == "/api/password" and method == "POST":
             b = self.body() or {}
             if not check_pw(str(b.get("old", "")), user["pw"]):
@@ -654,7 +675,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/invites" and user["admin"]:
             if method == "GET":
                 return self.reply(200, [{"code": r["code"], "created": iso(r["created"]), "usedBy": r["used_name"]}
-                                        for r in q("SELECT i.*, u.name AS used_name FROM invites i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.created DESC")])
+                                        for r in q("SELECT i.*, COALESCE(NULLIF(u.display, ''), u.name) AS used_name FROM invites i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.created DESC")])
             if method == "POST":
                 return self.reply(200, {"code": make_invite(uid)})
         return self.reply(404, {"error": "unknown"})

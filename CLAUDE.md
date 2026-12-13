@@ -58,9 +58,30 @@ and VM are in `/home/thomas/WattForge-3d-archive/` (not in git). Nothing from it
   own settings (bottom-left corner: Home + quick controls that pop up over the film); WattForge owns
   the bottom-right corner and never knows what plays. Home keeps the streaming tab open, so
   "Continue" resumes the film. Mockup: `design/kiosk.html`.
-- **Later** (don't design against it): multiplayer = same workout + same start time (+ same seed),
-  each rider's difficulty visible to the others; pausing in multiplayer is an open question.
-  Bluetooth bar button. More sync targets (intervals.icu, TrainingPeaks via FIT).
+- **Ride together (decided 2026-12-13, not built yet)**: mockup `design/together.html` (serve the repo, then
+  /design/together.html; states: riding, paused, 3-2-1, 3 riders, invite, small). riding *together*, never a race (riders differ a lot
+  in fitness; the owner's brother has sarcoidosis). Voice stays on a phone call; no leaderboard, no winner.
+  - Buddies: riders add each other on the website (request + accept); only buddies can invite you and only
+    they get your live data.
+  - Starting: invite from the app (pick workout -> Ride together -> pick a buddy; their app asks Join / Not now)
+    *and* planned events on the website (workout + time + invited buddies): from 15 min before, the start
+    screen shows the event with Join; at the time everyone joined gets a 3-2-1; late riders drop in at the
+    current point. Same workout (+ seed for random), synced clock, each rider at their own difficulty.
+  - Riders are called by their display name. The Together widget is big (with friends on there's rarely a
+    film): road with initials, a card per rider incl. you: effort, last 2 min of effort, HR zone bar, difficulty.
+  - Partner line in the widget: name, effort as % of *their own* base watt, heart-rate zone colour (no bpm),
+    difficulty %, status (pedalling / paused / lost trainer). No raw watts or bpm.
+  - Pause: one rider pauses -> the workout clock stops for everyone; the others hold their current ERG
+    target and may keep pedalling or rest, but nobody progresses. When all are pedalling again: 3-2-1 for
+    everyone, the returning rider gets the usual ease-in.
+  - Course strip (timed workouts): a dot per rider, speed = watts / own base watt, so dots only drift with
+    difficulty +/-; the gap is capped (~200 m) and slowly closes (rubber band); being eased down by the
+    heart-rate limit counts as riding the plan. A distance mode ("ride 20 km together") maybe later.
+  - Heart-rate limit (personal setting, every ride): above it the ERG target eases down until HR is back
+    under; the widget says so. (No watt cap.)
+  - Transport: both apps post their state to the server every ~2 s and read the partners' (polling is fine
+    for 2-4 riders).
+- **Later** (don't design against it): Bluetooth bar button. More sync targets (intervals.icu, TrainingPeaks via FIT).
 
 ## Planned architecture
 Tauri 2: Rust core + web UI (system webview: WebKitGTK on Linux, WebView2 on Windows).
@@ -201,7 +222,9 @@ Rust (`src/`):
   level, right edge = length), effort-colour buttons, repeats, undo/redo, totals, import
   `.zwo/.erg/.mrc`, export `.zwo` (`formats.js`, tests: `node editor/formats.test.mjs`). Without a
   server it keeps workouts in localStorage.
-- **Accounts (decided 2026-12-07)**: by invite + password. Each rider's workouts are private unless
+- **Accounts (decided 2026-12-07)**: by invite + password. Each rider also has a **display name** (2026-12-13: website account
+  dialog -> Your name; empty = the sign-in name), shown on shared workouts and to riding buddies; the sign-in name
+  stays private. The app picks it up at pairing and on every sync (`library::display_name`). Each rider's workouts are private unless
   they tick "Other riders can use it"; others then see it (with the author) and can star it or make
   their own copy; only the author changes the original. The app lists favourites, then the rider's
   own. Rides saved from the app go to the rider's account (list + .fit download on the website).

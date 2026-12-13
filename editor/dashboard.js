@@ -255,6 +255,7 @@ let period = 'month';
 
 /** Draws the dashboard into `el`. `rideId`: show that ride instead of the log. */
 export async function dashboard(el, { req, me, ftp, rideId }) {
+  const myName = me?.display || me?.name || '';
   el.innerHTML = '<p class="fine dashload">Loading your rides…</p>';
   let list, plan;
   try {
@@ -272,10 +273,10 @@ export async function dashboard(el, { req, me, ftp, rideId }) {
   const center = ride ? rideView(a, ride, ftp)
     : feed.length ? feed.map((r) => card(r, ftp)).join('')
       : `<div class="card emptyd"><h3>No rides here yet</h3><p>Ride with WattForge, then tap <b>Save</b> on the summary: the ride shows up here with its power graph, best efforts and totals.</p>
-        <p>Not connected yet? Open <b>${esc(me?.name || 'your name')} ▾</b> (top right) → Show a code, and type it in WattForge under Settings → Your account.</p></div>`;
+        <p>Not connected yet? Open <b>${esc(myName || 'your name')} ▾</b> (top right) → Show a code, and type it in WattForge under Settings → Your account.</p></div>`;
   el.innerHTML = `<div class="dashg">
     <div class="col l">
-      <section class="card me"><div class="av">${esc((me?.name || '?')[0].toUpperCase())}</div><h2>${esc(me?.name || '')}</h2>
+      <section class="card me"><div class="av">${esc((myName || '?')[0].toUpperCase())}</div><h2>${esc(myName)}</h2>
         <div class="trio">${stat('Rides', int(all.rides))}${stat('Hours', hours(all.secs))}${stat('km', km(all.km))}</div>
         ${latest ? `<div class="latest"><span class="label">Latest ride</span><button class="lk" data-ride="${esc(latest.id)}"><b>${esc(latest.name)}</b> · ${shortDate(latest.date)}</button></div>` : ''}
         <div class="label">Your streak</div>${weekStrip(a)}</section>

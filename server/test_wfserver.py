@@ -78,6 +78,24 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(c("DELETE", f"/api/plan/{r['id']}")[0], 204)
         self.assertEqual(c("GET", "/api/plan?from=2026-12-09&days=7")[1], [])
 
+    def test_names_display(self):  # after test_flow (its first account must be the admin)
+        c, me = self.join("dn_login")
+        self.assertEqual(me["display"], "dn_login")  # the sign-in name until one is set
+        st, me = c("POST", "/api/me", {"display": "  Dina   N. "})
+        self.assertEqual((st, me["display"], me["name"]), (200, "Dina N.", "dn_login"))
+        self.assertEqual(c("GET", "/api/me")[1]["display"], "Dina N.")
+        self.assertEqual(c("POST", "/api/me", {"display": "x" * 41})[0], 400)
+        # others see the display name on shared workouts, never the sign-in name
+        c("POST", "/api/workouts", {"name": "Dina's", "public": True, "blocks": STEADY})
+        o, _ = self.join("dn_other")
+        w = [w for w in o("GET", "/api/workouts")[1] if w["name"] == "Dina's"][0]
+        self.assertEqual(w["owner"], "Dina N.")
+        # the app gets the display name when it pairs
+        code = c("POST", "/api/pair")[1]["code"]
+        self.assertEqual(self.client()("POST", "/api/pair/claim", {"code": code, "device": "t"})[1]["name"], "Dina N.")
+        # empty = back to the sign-in name
+        self.assertEqual(c("POST", "/api/me", {"display": ""})[1]["display"], "dn_login")
+
     def test_block_extras(self):
         ok = {"type": "steady", "dur": 60, "level": 1.5, "cadence": 95, "free": True, "text": [{"at": 5, "msg": "Go!"}]}
         wfserver.check_block(ok)

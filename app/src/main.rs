@@ -747,6 +747,7 @@ fn sync_workouts(app: &AppHandle, quiet: bool) {
     std::thread::spawn(move || {
         let st = app.state::<AppState>();
         let result = library::sync(&st.data_dir, &server);
+        let shown = result.as_ref().ok().and_then(|_| library::display_name(&server));
         BUSY.store(false, Ordering::SeqCst);
         {
             let mut c = st.config.lock().unwrap();
@@ -758,6 +759,9 @@ fn sync_workouts(app: &AppHandle, quiet: bool) {
                     c.workout_server.count = *n;
                     c.workout_server.synced_at = now_unix();
                     c.workout_server.error.clear();
+                    if let Some(n) = shown {
+                        c.workout_server.name = n;
+                    }
                 }
                 Err(e) => c.workout_server.error = e.clone(),
             }
