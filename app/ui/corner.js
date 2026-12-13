@@ -1,5 +1,5 @@
-// WattForge's corner: the bike button (start panel / full <-> small widgets), the ride menu
-// button, the small widget, and a warning when gear drops out during a ride.
+// WattForge's corner: the bike button (start panel / ride menu), the size button (full <-> small
+// widgets while riding), the small widget, and a warning when gear drops out during a ride.
 const root = $('root');
 const repaint = repainter(root, 'rgba(0, 0, 0, 0.004)', 'rgba(0, 0, 0, 0.008)');
 // "Strong shadow" setting (for bright films).
@@ -45,8 +45,8 @@ $('bike').addEventListener('pointermove', (e) => {
 const endDrag = (e) => { if (drag) { drag = null; $('bike').releasePointerCapture(e.pointerId); } };
 $('bike').addEventListener('pointerup', endDrag);
 $('bike').addEventListener('pointercancel', endDrag);
-$('mini').onclick = () => invoke('bike');
-$('menu').onclick = () => invoke('panel', { view: 'ride' });
+$('mini').onclick = () => { if (!moving) invoke('toggle_widgets'); };
+$('size').onclick = () => { if (!moving) invoke('toggle_widgets'); };
 $('alertb').onclick = () => invoke('panel', { view: 'gear' });
 
 function linkOf(slot) { return slot && slot.chosen ? slot.link : null; }
@@ -56,14 +56,17 @@ function render() {
   root.classList.toggle('moving', moving);
   $('hint').hidden = $('done').hidden = !moving;
   if (moving) { // show what goes beside the button, so the flip can be seen
-    $('menu').hidden = false; $('mini').hidden = true; $('alert').hidden = true; $('pip').hidden = true;
-    $('bike').classList.remove('on'); $('menu').classList.remove('on');
+    $('size').hidden = false; $('mini').hidden = false; $('alert').hidden = true; $('pip').hidden = true;
+    $('bike').classList.remove('on');
     repaint();
     return;
   }
-  $('menu').hidden = !riding;
-  $('menu').classList.toggle('on', view.panel === 'ride');
-  $('bike').classList.toggle('on', riding ? view.out : ['start', 'setup', 'workouts', 'settings', 'rides', 'summary'].includes(view.panel));
+  // The bike button opens the menu; this one switches between the full and the small widgets.
+  $('size').hidden = !riding;
+  // (SVG elements have no .hidden property: set the attribute.)
+  $('ishrink').toggleAttribute('hidden', !view.out); $('igrow').toggleAttribute('hidden', !!view.out);
+  $('size').setAttribute('aria-label', view.out ? 'Small widget' : 'Full widgets');
+  $('bike').classList.toggle('on', !!view.panel && view.panel !== 'connect');
   $('mini').hidden = !riding || view.out;
 
   const links = gear ? [linkOf(gear.trainer), linkOf(gear.hr)].filter(Boolean) : [];

@@ -324,7 +324,6 @@ const VIEWS = {
         ${btn('pause', `<span id="rpicon">${TRANSPORT.pause}</span><span id="rpause">Pause</span>`, 'play')}
         ${btn('finish', `${TRANSPORT.stop}<span id="rstop">Finish ride</span>`, 'stop' + (stopArmed ? ' armed' : ''), 'id="rstopb"')}
       </div>
-      ${btn('size', `<span id="rsize"></span>`, 'opt')}
       <div class="row" style="margin-top:8px"><div class="tx" id="radjl"></div>
         ${btn('adj', '−', 'adj', 'data-arg="-1"')}<span class="val num" id="radj"></span>${btn('adj', '+', 'adj', 'data-arg="1"')}</div>
       ${s.mode === 'workout' ? `<div class="twobtn">${btn('skip', '<span id="rskip">Skip block</span>', 'opt')}${btn('extend', '+1 min', 'opt', 'id="rext"')}</div>` : ''}
@@ -477,6 +476,14 @@ async function render(reload = false) {
   if (sc) sc.scrollTop = scroll;
   if (v === 'ride' && ride) updateRide(ride);
   repaint();
+  // Size the window to the new view, then let Rust show it (no empty or old-sized box first), and
+  // paint it in full once it's on screen (a window shown or resized repaints only in parts).
+  const r = root.getBoundingClientRect();
+  await invoke('fit', { width: r.width, height: r.height });
+  if (view.panel !== v) return;
+  await invoke('panel_ready', { view: v });
+  requestAnimationFrame(() => { repaint(); requestAnimationFrame(repaint); });
+  setTimeout(repaint, 120);
 }
 
 function updateRide(s) {
@@ -491,7 +498,6 @@ function updateRide(s) {
   }
   $('rstop').textContent = stopArmed ? 'Tap again to finish' : 'Finish ride';
   $('rstopb').classList.toggle('armed', stopArmed);
-  $('rsize').textContent = view.out ? 'Show the small widget' : 'Show the full widgets';
   $('radjl').innerHTML = s.mode === 'free' ? 'Watts<small>5 W per press</small>' : 'Difficulty<small>2 % of the whole workout per press</small>';
   $('radj').textContent = s.mode === 'free' ? Math.round(s.stepTarget) : `${Math.round(s.diff * 100)}%`;
   const lost = gear && ['trainer', 'hr'].filter((k) => gear[k].chosen && gear[k].link === 'lost');
@@ -529,7 +535,6 @@ const ACT = {
   ftpset: (a) => { ftpDraft = +a; render(); },
   'setup-done': async () => { await invoke('set_settings', { ftp: ftpDraft }); invoke('setup_done'); },
   pause: () => invoke('toggle_pause'),
-  size: () => invoke('bike'),
   adj: (a) => invoke('adjust', { presses: +a }),
   // Stop needs a second tap within 3 s: a stray tap shouldn't end the ride.
   finish: () => {

@@ -85,8 +85,9 @@ resizes its window to its content via `fit`):
 - **corner** (`ui/corner.*`, bottom-right unless moved: Settings -> Button position -> Move = drag the bike button
   (mouse in corner.js, touch in `touch_drag`), Done saves config `corner` = its centre as a fraction of the screen;
   near the left edge the menu button + small widget flip to its right, near the top the warning goes below, the
-  panel opens below when there's no room above; `overlay::bike_center`/`place_fixed`): bike button (not riding: start panel; riding: full
-  <-> small widgets), ride menu button, the small widget, and a red warning when gear drops out.
+  panel opens below when there's no room above; `overlay::bike_center`/`place_fixed`): bike button (always the menu: start
+  panel, or the ride menu while riding), the size button (riding only: full <-> small widgets, arrows in/out; tapping
+  the small widget also expands it), the small widget, and a red warning when gear drops out.
 - **Connection screen first (2026-12-09)**: every start (after the first-start setup) opens the panel on
   `connect`: one tile per device kind (trainer / heart rate / cadence / power meter; green = connected, amber =
   connecting, dashed = not connected, tap to find) with live readings (`live` event, 2 Hz while the
@@ -96,7 +97,8 @@ resizes its window to its content via `fit`):
   listeners are in (`ready()` in common.js), or the panel could open empty at startup.
 - **panel** (`ui/panel.*`, opens above the corner): views setup (gear + base watt), start, workouts,
   ride menu (pause, size, +/-, gear, settings, finish, sim controls), settings, gear, summary, rides.
-  Rust owns which view is open (`panel` command, `view` event). Workouts list -> a workout's details
+  Rust owns which view is open (`panel` command, `view` event). The panel window is shown only after the page
+  has rendered and fitted the new view (`panel_ready`, fallback 600 ms), so it never flashes empty or at the old size. Workouts list -> a workout's details
   (`workout` view, wide panel 760 px): profile at your watts, length/average/hardest/kJ, time per
   effort colour, the author's notes, difficulty +/- (`set_difficulty`, remembered), Start.
 - **power / step / workout** (`ui/overlay.*`): the full widgets; draggable, positions saved. They fly

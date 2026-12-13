@@ -141,7 +141,20 @@ fn open_panel(app: &AppHandle, view: Option<&str>) {
     let st = app.state::<AppState>();
     st.view.lock().unwrap().panel = view.map(str::to_string);
     st.gear.lock().unwrap().search(matches!(view, Some("setup" | "gear" | "connect")));
-    overlay::show(app, overlay::PANEL, view.is_some());
+    // Opening: the page draws the view and sizes the window first, then shows it (`panel_ready`),
+    // so it never flashes an empty or old-sized box. A fallback shows it anyway after 0.6 s.
+    let open = app.get_webview_window(overlay::PANEL).is_some_and(|w| w.is_visible().unwrap_or(false));
+    if view.is_none() {
+        overlay::show(app, overlay::PANEL, false);
+    } else if !open {
+        let (h, want) = (app.clone(), view.map(str::to_string));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            if h.state::<AppState>().view.lock().unwrap().panel == want {
+                overlay::show(&h, overlay::PANEL, true);
+            }
+        });
+    }
     emit_view(app);
     emit_gear(app);
     if matches!(view, Some("start" | "workouts" | "connect")) {
@@ -228,6 +241,15 @@ fn week_totals(rides: &[Ride], now: i64) -> Value {
     })
 }
 
+/// The panel page has drawn `view` and sized its window: show it (if that view is still wanted).
+#[tauri::command]
+fn panel_ready(app: AppHandle, st: State<AppState>, view: String) {
+    if st.view.lock().unwrap().panel.as_deref() == Some(view.as_str()) {
+        overlay::show(&app, overlay::PANEL, true);
+        overlay::redraw_all(&app);
+    }
+}
+
 /// Open/close a panel view; the same view again closes it.
 #[tauri::command]
 fn panel(app: AppHandle, st: State<AppState>, view: Option<String>) {
@@ -240,15 +262,23 @@ fn panel(app: AppHandle, st: State<AppState>, view: Option<String>) {
     open_panel(&app, target.as_deref());
 }
 
-/// The corner's main button: not riding -> the start panel; riding -> full / small widgets.
+/// The corner's button always opens (or closes) the menu: the start panel, or the ride menu while
+/// riding. Full <-> small widgets: tap the small widget, the ride menu's first button, or the hotkey.
 #[tauri::command]
 fn bike(app: AppHandle, st: State<AppState>) {
     let riding = st.engine.lock().unwrap().mode() != Mode::Idle;
-    if !riding {
-        let setup = !st.config.lock().unwrap().setup_done;
-        return panel(app.clone(), st, Some(if setup { "setup" } else { "start" }.into()));
-    }
+    let setup = !st.config.lock().unwrap().setup_done;
+    let view = if riding { "ride" } else if setup { "setup" } else { "start" };
+    panel(app.clone(), st, Some(view.into()));
+}
+
+/// Small widget tapped, or the ride menu's "Small widget / Full widgets" (`close`: and close the menu).
+#[tauri::command]
+fn toggle_widgets(app: AppHandle, close: Option<bool>) {
     toggle_size(&app);
+    if close == Some(true) {
+        open_panel(&app, None);
+    }
 }
 
 /// Full <-> small widgets. While a step-change pop-up is out, "small" puts it away for now.
@@ -1267,7 +1297,7 @@ fn main() {
             ride, strava_upload, server_upload, ride_discard,
             ride_view, set_difficulty, ride_trace, strava_connect, strava_disconnect, server_connect, server_disconnect, server_sync, open_activity, open_rides_folder,
             log, snapshot, view, trace, paint_mode, widget_pos, drag_move, drag_end, fit, reset_layout,
-            corner_move, corner_reset, corner_state, corner_drag, corner_drag_start
+            corner_move, corner_reset, corner_state, corner_drag, corner_drag_start, panel_ready, toggle_widgets
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
